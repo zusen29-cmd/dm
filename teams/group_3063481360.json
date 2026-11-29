@@ -1,0 +1,60 @@
+{
+  "clan_id": "3063481360",
+  "region": "VN",
+  "group_id": "3063481360",
+  "created_at": 1795931202.741796,
+  "accounts": [
+    {
+      "uid": "8511610999",
+      "password": "d4hPVf5ZJvFI",
+      "account_id": "8511610999",
+      "nickname": "JXE_0999",
+      "jwt_token": "",
+      "server_url": "",
+      "functional_addrs": "",
+      "informational_addrs": "",
+      "server_time": 1795931202,
+      "aes_ak": "",
+      "iv_i": ""
+    },
+    {
+      "uid": "8511610996",
+      "password": "vfB02cFFAS7P",
+      "account_id": "8511610996",
+      "nickname": "JXE_0996",
+      "jwt_token": "",
+      "server_url": "",
+      "functional_addrs": "",
+      "informational_addrs": "",
+      "server_time": 1795931202,
+      "aes_ak": "",
+      "iv_i": ""
+    },
+    {
+      "uid": "8511610997",
+      "password": "UllGMLvsWxIf",
+      "account_id": "8511610997",
+      "nickname": "JXE_0997",
+      "jwt_token": "",
+      "server_url": "",
+      "functional_addrs": "",
+      "informational_addrs": "",
+      "server_time": 1795931202,
+      "aes_ak": "",
+      "iv_i": ""
+    },
+    {
+      "uid": "8511610998",
+      "password": "JB2NH21LEUhu",
+      "account_id": "8511610998",
+      "nickname": "JXE_0998",
+      "jwt_token": "",
+      "server_url": "",
+      "functional_addrs": "",
+      "informational_addrs": "",
+      "server_time": 1795931202,
+      "aes_ak": "",
+      "iv_i": ""
+    }
+  ]
+}
