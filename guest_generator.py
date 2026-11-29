@@ -319,11 +319,12 @@ _REAL_CLIENT_PROFILE = {
     107: DEFAULT_VERCFG_SIGN,
 }
 
-def build_login_and_data_payloads(
+def build_login_payload(
     access_token: str, open_id: str, platform: Any, game_version: str,
     lang_code: str = "en", region: str = "BD", client_ip: Optional[str] = None,
     device_id: Optional[str] = None, device_profile: Optional[Dict[str, Any]] = None
-) -> Tuple[bytes, bytes]:
+) -> bytes:
+    """Build a single login payload used for both MajorLogin and GetLoginData (like up.py)."""
     device_id = device_id or f"Google|{uuid.uuid4()}"
     plat_str = str(platform)
     plat_int = int(platform) if str(platform).isdigit() else 4
@@ -378,17 +379,8 @@ def build_login_and_data_payloads(
         102: _FIELD_102_BYTES,
     })
 
-    get_login_data = dict(major_login)
-    get_login_data[99] = "0"
-    get_login_data[103] = 1
-
-    cipher1 = AES.new(Config.AES_KEY, AES.MODE_CBC, Config.AES_IV)
-    enc_ml = cipher1.encrypt(pad(create_proto(major_login), AES.block_size))
-
-    cipher2 = AES.new(Config.AES_KEY, AES.MODE_CBC, Config.AES_IV)
-    enc_ld = cipher2.encrypt(pad(create_proto(get_login_data), AES.block_size))
-
-    return enc_ml, enc_ld
+    cipher = AES.new(Config.AES_KEY, AES.MODE_CBC, Config.AES_IV)
+    return cipher.encrypt(pad(create_proto(major_login), AES.block_size))
 
 
 class GarenaClient:
@@ -705,8 +697,9 @@ class AccountGenerator:
                 _save_device_entry(uid, device_id, client_ip, dev_tuple=dev_tuple)
                 _save_device_entry(open_id, device_id, client_ip, dev_tuple=dev_tuple)
 
-                # 3. Payloads & MajorRegister
-                major_payload, login_payload = build_login_and_data_payloads(
+                # 3. Payload & MajorRegister
+                # Single payload used for both MajorLogin and GetLoginData (same as up.py)
+                login_payload = build_login_payload(
                     access_token, open_id, platform, game_version, lang, region, client_ip, device_id=device_id, device_profile=dev_prof
                 )
 
@@ -718,13 +711,12 @@ class AccountGenerator:
                 # 4. MajorLogin
                 res_json = None
                 for _login_att in range(3):
-                    mp, lp = build_login_and_data_payloads(
+                    mp = build_login_payload(
                         access_token, open_id, platform, game_version, lang, region, client_ip, device_id=device_id, device_profile=dev_prof
                     )
                     res_json = api.major_login(mp, login_url, release_v)
                     if res_json and (("8" in res_json) or (8 in res_json)):
-                        major_payload = mp
-                        login_payload = lp
+                        login_payload = mp
                         break
                     time.sleep(0.05)
 
@@ -743,13 +735,13 @@ class AccountGenerator:
                     api.choose_region(region, jwt_token, login_url, release_v)
                     time.sleep(0.05)
                     for _login_att2 in range(3):
-                        mp2, lp2 = build_login_and_data_payloads(
+                        mp2 = build_login_payload(
                             access_token, open_id, platform, game_version, lang, region, client_ip, device_id=device_id, device_profile=dev_prof
                         )
                         res_json2 = api.major_login(mp2, login_url, release_v)
                         if res_json2 and (("10" in res_json2) or (10 in res_json2)):
                             res_json = res_json2
-                            login_payload = lp2
+                            login_payload = mp2
                             break
                         time.sleep(0.05)
 
@@ -796,7 +788,7 @@ class AccountGenerator:
                 info_addrs = "202.81.106.13:39801"
 
                 if active_mode:
-                    # In-Game Activation Handshake (GetLoginData)
+                    # In-Game Activation Handshake (GetLoginData) — reuses the same login_payload
                     try:
                         ld_data = api.get_login_data(login_payload, jwt_token, server_url_raw, release_v)
                         if ld_data:
