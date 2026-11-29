@@ -462,18 +462,30 @@ def _gen_one_account(ver, ob, host):
 
 
 async def auto_generate_accounts(count=4):
-    print_info(f"GEN: {count} accounts via up.run_batch_create...")
+    print_info(f"GEN: {count} accounts ({GEN_NAME_PREFIX}xxxx)")
+    loop = asyncio.get_running_loop()
     try:
-        from up import run_batch_create as _up_run_batch_create
-        results = await _up_run_batch_create(count=count, threads=min(count, 4))
-        saved = len(results)
-        for r in results:
-            print_success(f"UID => {r['uid']} | PASS => {r['password']}")
-        print_success(f"GEN done: {saved}/{count} saved")
-        return saved
+        Ver, Ob, Host = await loop.run_in_executor(None, _gen_veraddr)
     except Exception as e:
-        print_error(f"auto_generate_accounts error: {e}")
+        print_error(f"version config fail: {e}")
         return 0
+    saved = 0
+    for i in range(count):
+        try:
+            Uid, Pwd, Nick, reg_ok = await loop.run_in_executor(None, _gen_one_account, Ver, Ob, Host)
+        except Exception as e:
+            print_error(f"[{i+1}/{count}] err: {e}")
+            continue
+        print_success(f"UID => {Uid}")
+        print_success(f"PASS => {Pwd}")
+        acc = await process_account_uid_pass(str(Uid), str(Pwd))
+        if acc:
+            saved += 1
+            _gen_save_account(str(Uid), str(Pwd))
+        else:
+            print_error(f"[{i+1}/{count}] login fail")
+    print_success(f"GEN done: {saved}/{count} saved")
+    return saved
 
 
 # =========================== GLORY COUNTER (persisted) ===========================
@@ -2745,6 +2757,9 @@ def _get_region_from_jwt(jwt_token):
         return "ID"
 
 def _get_region_url(region):
+    r = str(region).upper()
+    if r == "IND": return "https://client.ind.freefiremobile.com"
+    if r in ("BR", "US", "NA"): return "https://client.us.freefiremobile.com"
     return "https://clientbp.ppmainecoonghj.com"
 
 def _create_clan_payload(clan_id):

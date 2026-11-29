@@ -55,15 +55,7 @@ import StartMatch_pb2
 import reqClan_pb2
 import infoClan_pb2
 from message_ids import MESSAGE_ID_TO_NAME
-from up import run_batch_create as _up_run_batch_create, build_login_payload as _up_build_login
-
-def build_login_and_data_payloads(access_token, open_id, platform, version,
-                                   lang_code="en", region="BD",
-                                   client_ip=None, device_id=None):
-    """Compatibility shim: wraps up.build_login_payload, returns (major_payload, major_payload)."""
-    lang = REGION_LANG.get(str(region).upper(), "en") if region else lang_code
-    payload = _up_build_login(access_token, open_id, platform, version, lang_code=lang)
-    return payload, payload
+from guest_generator import AccountGenerator, build_login_and_data_payloads
 
 # ==================== CONFIGURATION ====================
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -1988,28 +1980,17 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
         bot_state.create_meta["stage_text"] = f"Generating accounts · 0 of {count}"
         loop = asyncio.get_running_loop()
 
-        # Generate accounts via up.run_batch_create
-        _prog(f"🚀 [JXE GENERATOR] Starting account creation ({count} bots, Region: {region})...")
-        accounts_raw = await _up_run_batch_create(count=count, threads=min(count, 4), region=region)
-        # Normalize to expected dict shape (uid, password, account_id, name, ...)
-        accounts = [
-            {
-                "uid": str(a["uid"]),
-                "password": str(a["password"]),
-                "account_id": str(a.get("account_id", a["uid"])),
-                "name": str(a.get("name", f"JXE_{str(a['uid'])[-4:]}")),
-                "jwt_token": a.get("jwt_token", ""),
-                "server_url": a.get("server_url", ""),
-                "functional_addrs": a.get("functional_addrs", ""),
-                "informational_addrs": a.get("informational_addrs", ""),
-                "server_time": int(a.get("server_time", time.time())),
-                "aes_ak": a.get("aes_ak", ""),
-                "iv_i": a.get("iv_i", ""),
-            }
-            for a in accounts_raw
-        ]
-        for idx, a in enumerate(accounts, 1):
-            _prog(f"✅ [{idx}/{count}] Created: {a['name']} | UID: {a['uid']}")
+        # Generate accounts via AccountGenerator in executor (Active mode: Level 2, 48 EXP)
+        accounts = await loop.run_in_executor(
+            None,
+            lambda: AccountGenerator.generate_batch(
+                count=count,
+                region=region,
+                prefix="JXE",
+                active_mode=True,
+                callback=_prog
+            )
+        )
 
         if not accounts:
             _prog("❌ Account generation failed. Please try again.")
@@ -3232,64 +3213,6 @@ async def main():
                     bot_state.account_workers[uid] = task
                     print_success(f"Autoloaded squad bot UID: {uid} | Clan: {clan}")
                     await asyncio.sleep(0.1)
-
-    # ==================== AUTO-LOAD accounts.json ====================
-    if os.path.exists(ACCOUNTS_FILE):
-        try:
-            with open(ACCOUNTS_FILE, "r", encoding="utf-8") as f:
-                raw_accounts = json.load(f)
-            if isinstance(raw_accounts, list) and raw_accounts:
-                print_info(f"Auto-loading {len(raw_accounts)} accounts from accounts.json...")
-                loaded_count = 0
-                skipped_count = 0
-                for a in raw_accounts:
-                    uid = str(a.get("uid", "")).strip()
-                    pwd = str(a.get("password", "")).strip()
-                    if not uid or not pwd:
-                        print_warning(f"Skipping invalid entry in accounts.json (missing uid or password): {a}")
-                        skipped_count += 1
-                        continue
-                    if uid in bot_state.account_workers:
-                        print_warning(f"Account {uid} already running, skipping.")
-                        skipped_count += 1
-                        continue
-
-                    reg = str(a.get("region", "BD")).strip() or "BD"
-                    clan = str(a.get("clan_id", "")).strip()
-                    gid = str(a.get("group_id", "default")).strip() or "default"
-                    nickname = str(a.get("nickname", f"JXE_{uid[-4:]}")).strip() or f"JXE_{uid[-4:]}"
-
-                    bot_state.register_account(
-                        uid=uid,
-                        nickname=nickname,
-                        region=reg,
-                        level=int(a.get("level", 2) or 2),
-                        exp=int(a.get("exp", 48) or 48),
-                        likes=0,
-                        token=None,
-                        auth_uid=uid,
-                        group_id=gid,
-                        clan_id=clan,
-                    )
-                    bot_state.update_status(uid, "CONNECTING", 0)
-
-                    task = asyncio.create_task(
-                        br_engine.account_loop_guest(uid, pwd, region_override=reg, clan_override=clan, group_id=gid)
-                    )
-                    bot_state.account_workers[uid] = task
-                    loaded_count += 1
-                    print_success(f"[accounts.json] Loaded UID: {uid} | Region: {reg} | Clan: {clan or '(none)'}")
-                    await asyncio.sleep(0.1)
-
-                print_info(f"accounts.json: {loaded_count} loaded, {skipped_count} skipped.")
-            else:
-                print_warning("accounts.json is empty or not a list, skipping auto-load.")
-        except json.JSONDecodeError as e:
-            print_error(f"accounts.json parse error: {e}")
-        except Exception as e:
-            print_error(f"Failed to auto-load accounts.json: {e}")
-    else:
-        print_warning(f"accounts.json not found at {ACCOUNTS_FILE}, skipping auto-load.")
 
     while True:
         await asyncio.sleep(3600)
