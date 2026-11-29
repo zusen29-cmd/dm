@@ -55,7 +55,7 @@ import StartMatch_pb2
 import reqClan_pb2
 import infoClan_pb2
 from message_ids import MESSAGE_ID_TO_NAME
-from guest_generator import AccountGenerator, build_login_and_data_payloads
+from guest_generator import AccountGenerator, build_login_payload
 
 # ==================== CONFIGURATION ====================
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -1339,9 +1339,9 @@ def _extract_raw_key_iv(resp_bytes: bytes, offset: int = 0) -> Tuple[bytes, byte
 
 
 async def get_payload(access_token: str, open_id: str, platform: Any, version: str,
-                      lang_code="en", region="BD", uid_hint: Optional[str] = None) -> Tuple[bytes, bytes]:
+                      lang_code="en", region="BD", uid_hint: Optional[str] = None) -> bytes:
     dev = _get_device_for_uid(str(uid_hint or open_id))
-    return build_login_and_data_payloads(
+    return build_login_payload(
         access_token, open_id, platform, version, lang_code=lang_code, region=region,
         client_ip=dev.get("client_ip"), device_id=dev.get("unique_device_id")
     )
@@ -1542,13 +1542,13 @@ async def process_account_uid_pass(uid: str, password: str, region_override: Opt
             if not (open_id and access_token):
                 return None
 
-            # 2. Persistent Device + MajorLogin & GetLoginData Payloads
+            # 2. Persistent Device + single payload dùng chung MajorLogin & GetLoginData
             dev = _get_device_for_uid(str(uid))
-            major_payload, login_payload = build_login_and_data_payloads(
+            login_payload = build_login_payload(
                 access_token, open_id, platform, app_version, region=region,
                 client_ip=dev.get("client_ip"), device_id=dev.get("unique_device_id")
             )
-            res_json = await gl_major_login(major_payload, login_url, release_v)
+            res_json = await gl_major_login(login_payload, login_url, release_v)
             if res_json == "BANNED":
                 return "BANNED"
             if not res_json:
