@@ -3716,8 +3716,11 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                     incomplete_since = None
 
                     oid = current_account_data.get('account_id', own_id_num) if current_account_data else own_id_num
+                    # Sync search region vào ts để các member biết
+                    async with ts["lock"]:
+                        ts["search_region"] = current_search_region
                     try:
-                        rdy = ready_for_game(int(oid), current_key, current_iv, region=account_region)
+                        rdy = ready_for_game(int(oid), current_key, current_iv, region=current_search_region)
                         if _writer_ref["w"] and not _writer_ref["w"].is_closing():
                             _writer_ref["w"].write(rdy); await _writer_ref["w"].drain()
                     except Exception as e:
@@ -3726,7 +3729,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                     # Re-check 4/4 right before sending start_match_team
                     if await _team_member_count(ts=ts) < TEAM_SIZE:
                         continue
-                    sm = start_match_team(int(oid), current_key, current_iv, region=account_region)
+                    sm = start_match_team(int(oid), current_key, current_iv, region=current_search_region)
                     if _writer_ref["w"] and not _writer_ref["w"].is_closing():
                         _writer_ref["w"].write(sm); await _writer_ref["w"].drain()
                         now_s = asyncio.get_running_loop().time()
@@ -3781,7 +3784,10 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                         continue
                     if _writer_ref["w"] and not _writer_ref["w"].is_closing():
                         try:
-                            rdy = ready_for_game(int(my_id), current_key, current_iv, region=account_region)
+                            # Dùng region từ leader (ts["search_region"]) để đồng bộ squad
+                            async with ts["lock"]:
+                                _use_region = ts.get("search_region") or account_region
+                            rdy = ready_for_game(int(my_id), current_key, current_iv, region=_use_region)
                             _writer_ref["w"].write(rdy); await _writer_ref["w"].drain()
                             if _search_started_at["t"] is None:
                                 _search_started_at["t"] = asyncio.get_running_loop().time()
