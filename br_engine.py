@@ -3872,13 +3872,13 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                 last_watchdog_check = connection_start_time
                 _search_started_at["t"] = None
                 search_attempts = 0
-                if account_region:
-                    current_search_region = str(account_region).upper()
-                elif consecutive_search_fails > 0 or (reconnect_count_total > 0 and (reconnect_count_total % REGION_ROTATE_EVERY_N == 0)):
-                    # Rotate region khi search fail liên tiếp HOẶC theo chu kỳ reconnect
+                if consecutive_search_fails > 0 or (reconnect_count_total > 0 and (reconnect_count_total % REGION_ROTATE_EVERY_N == 0)):
+                    # Rotate region khi search fail liên tiếp HOẶC theo chu kỳ reconnect (ưu tiên hơn account_region)
                     region_index = (region_index + 1) % len(REGION_ROTATION_LIST)
                     current_search_region = REGION_ROTATION_LIST[region_index]
                     print_warning(f"[REGION ROTATE] {uid_str} -> {current_search_region} (fail={consecutive_search_fails})")
+                elif account_region:
+                    current_search_region = str(account_region).upper()
                 else:
                     current_search_region = REGION_ROTATION_LIST[region_index]
 
