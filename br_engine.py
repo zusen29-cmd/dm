@@ -92,10 +92,10 @@ TEAMS_DIR = os.path.join(CURRENT_DIR, "teams")
 TOKEN_CACHE_TTL = 900              # 15 phút — force re-login sớm hơn tránh session stale
 
 START_MATCH_INTERVAL    = 1.0
-NEW_MATCH_DELAY         = 4.0     # Delay giữa các match — tránh matchmaking throttle
+NEW_MATCH_DELAY         = 7.0     # Delay giữa các match — tránh matchmaking throttle
 MAX_CONCURRENT_MATCHES  = 5      # 0 = unlimited continuous parallel matches (no limit)
 MAX_MATCH_DURATION      = 1500    # 25m max safety cap per UDP match
-MATCH_IDLE_TIMEOUT      = 60.0   # keep UDP alive until match completes & server awards EXP/Glory
+MATCH_IDLE_TIMEOUT      = 120.0   # keep UDP alive until match completes & server awards EXP/Glory
 EXP_REFRESH_INTERVAL    = 30.0
 EXP_REFRESH_AFTER_MATCH_DELAY = 4.0
 MAX_CONSECUTIVE_PARSE_FAILURES = 5
@@ -116,10 +116,10 @@ MAX_SEARCH_ATTEMPTS    = 12
 
 # Anti-throttle: sau N lần search fail liên tiếp, nghỉ THROTTLE_COOLDOWN giây rồi re-login
 THROTTLE_FAIL_THRESHOLD  = 4      # số lần search fail liên tiếp trước khi vào cooldown
-THROTTLE_COOLDOWN        = 20.0   # giây nghỉ khi bị throttle
+THROTTLE_COOLDOWN        = 35.0   # giây nghỉ khi bị throttle
 
 # Force re-login sau N match để làm mới session với server
-FORCE_RELOGIN_AFTER_MATCHES = 20  # cứ 20 match xong là force re-login lấy session mới
+FORCE_RELOGIN_AFTER_MATCHES = 8   # cứ 8 match xong là force re-login lấy session mới
 
 SAFE_PLAY_MODE        = True
 BYPASS_TIMING_JITTER  = True
@@ -1259,15 +1259,14 @@ OB55_MAP_RESOURCES = [
 def create_team(key, iv, region="BD", game_version="1.132.21", mode=1, match_mode=1):
     region = (str(region).upper() if region else "BD")
     cmd = _sq_prefix("05", region)
-    # Sinh tồn thường: bỏ mode/match_mode fields (f3, f13), giữ cấu trúc cơ bản
-    fields = {1: 1, 2: {2: bytes.fromhex("01"), 4: 3, 5: "en",
-            8: {1: "IDC3", 2: 123, 3: region}, 9: 2,
-            10: bytes.fromhex("01090a0b1219202729"), 11: 1,
+    fields = {1: 1, 2: {2: bytes.fromhex("01"), 3: int(mode), 4: 3, 5: "en",
+            8: {1: "IDC3", 2: 123, 3: region}, 9: 1,
+            10: bytes.fromhex("01090a0b1219202729"), 11: 1, 13: int(match_mode),
             14: {1: "08FBA33B4BABE2790205390333330000009700050092005F72697EB2134DCBB2467625142201040e38e848dc0e748c3f6aa04d81000000ff1113090dcacfa16d",
                 2: 478, 3: "7e585d55", 4: "y[Z]", 6: 12, 7: "15686677735a7506101c",
                 8: str(game_version), 9: 3, 10: 1, 11: "03626253513637754174"},
             19: 329, 21: bytes.fromhex("374f521955"),
-            24: OB55_MAP_RESOURCES, 27: "a_6534489873065906362"}}
+            24: {1: 21}, 27: "a_6534489873065906362"}}
     return create_packet(create_proto(fields).hex(), cmd, key, iv)
 
 
@@ -1297,12 +1296,16 @@ def accept_team_invite(target_uid, group_id, key, iv, region="BD", game_version=
 def start_match_team(account_id, key, iv, region="BD", mode=1, match_mode=1):
     cmd = _sq_prefix("05", region)
     reg = str(region).upper() if region else "BD"
-    # Sinh tồn thường: chỉ giữ f1, f2.f1, f2.f7 — không có mode/match_mode
     fields = {
         1: 9,
         2: {
             1: int(account_id),
+            3: int(mode),
+            4: 3,
             7: {1: "IDC3", 2: 410, 3: reg},
+            8: int(match_mode),
+            13: int(match_mode),
+            14: int(match_mode)
         }
     }
     return create_packet(create_proto(fields).hex(), cmd, key, iv)
@@ -1398,106 +1401,6 @@ def get_app_version(region: str = "ID") -> str:
         return play_scraper(prof["play_pkg"]).get("version") or prof["default_client_version"]
     except Exception:
         return prof["default_client_version"]
-
-# ==================== BR RANKED PACKETS (match.txt / JXE) ====================
-# ==================== BR RANKED PACKET CONSTANTS ====================
-_BRR_14_1 = "08FBA33B4BABE2790205390333330000009700050092005F72697EB2134DCBB2467625142201040e38e848dc0e748c3f6aa04d81000000ff1113090dcacfa16d"
-_BRR_14_3 = (
-    "7e585b531407064e5c060f5c545605510454060e0f565a0855000f5700035a530501545107070f061109074b7d5c47424e1e"
-    "061e091f1409034b0651787401576e46627e7d644e407464567f730e770f637c047f7f051506447b5a645670557f4279637f"
-    "76515773704f597657585a5b565764410b115e59594c1e647e1a714642094a606a66470644425348544360134b7f4e400f6f"
-    "7d705d426a1e410e0a150701447c7d404954417d7c43047e42537d64797c07467f780c5c6e0e797e0b140e4a460f66185362"
-    "65196d0f7241625c4453437e5d4e1d7819574e44790c14044b1d704a5c70461740565e78586c404f455a5a03070f634e0640"
-    "517f0a1b084b734f02707b5b4f79080300447a664575624c725b7d5552565b5c02051506004d060f475f4e737f7d5f0c6773"
-    "42414c7066536701705f70615d4c510f1b054b701a0652646507764e1d055e055f600257431957057013771c61070b150644"
-    "504e7f50407c6e770763610345696871036442551d4b4c007f74720b1404064e49710113505e4479517a405363634a434207"
-    "004e78014d5f784f700a15024a59444b5f7f5e5f5c774554435f1362705041547c6641190b6c6c4005"
-)
-_BRR_14_7  = "1c07444b420505050507161c627f716373697b5f547150535453"
-_BRR_14_11 = (
-    "bbSQ68RnTqvPAtV2KyoVlUpGpMXJXdsTiFVIfJ+7BSOgmZQUjUvIfl0abSNF8A1HaobXTtLCKIlke271rUesYIqWs6tBxcqptWSE"
-    "Nyp+OpIiHEebgPPkp8mJfTKx7/xyTOd5+r5nUtDiWOsvk4x70kFRzYYsXslFyxgcs7i+Gd8pistEh4oIKBhK/pqObAPonP2MRfyk"
-    "XVlwr2aqYNWaiKvwg160yg5QMrxBhKPEktDUEREOLOOqTn7BgyPCchOSmO3O8665pTjHzZx4wKV+Hz7KcuPNqZMWBrsFwcw8/eAC"
-    "ZfvSWDZKhXivvchspGQatFjdQV83z+czsP+ALOPx2Rvf1Yw1LAp5PgOw2clCOQ9hOxyyv8mq4RDK1cJDGOT/L8xrv08eZpExjA7g"
-    "5P6uf0B8To3U8sKTKHevbdoRAC/lUfWL9PaS6jLp9cN9VLgpe1/xpLkc8dw9X4PpGswKOeeuR2Vm8oX15lhOWj3oLMfzgXssimHx"
-    "rAQrRG/nHre5Nn4cXhnA/MAG3SrDErspw+lquHeq4ZGjUpxo+fjKk2SymcYgAO2RW0IsyV9b9vJ5j771OZd2PJs05ThGtVgFA/hW"
-    "g/tAmYv5S0y4y52b1AOiaqtkmp6HNjguqYIaE90v5uOmlBOBeMwMD/Lb3mRs9vQRTZNxN3nsQ/2FZwMbt52n3pUNmSvfLyacmJ1n"
-    "Zy2LDTIXAbRXgk561x4="
-)
-
-# ==================== TEAM PACKETS ====================
-def jxe_br_create_team(key, iv, game_version="1.132.21", region="BD"):
-    # BR Ranked mode — field 14 uses BRR constants (mode 6)
-    reg = str(region or "BD").upper()
-    fields = {
-        1: 1,
-        2: {
-            2: bytes.fromhex("01"), 3: 1, 4: 3, 5: "en",
-            8: {1: "IDC3", 2: 123, 3: reg},
-            9: 1,
-            10: bytes.fromhex("01090a0b1219202729"),
-            11: 2, 13: 1,
-            14: {
-                1: _BRR_14_1,
-                2: 478,
-                3: bytes.fromhex(_BRR_14_3),
-                4: "y[Z]", 6: 12,
-                7: bytes.fromhex(_BRR_14_7),
-                8: str(game_version or "1.132.21"), 9: 3, 10: 1,
-                11: b"\x03" + _BRR_14_11.encode(),
-            },
-            19: 329, 21: bytes.fromhex("374f521955"),
-            24: {1: 21}, 27: {"a_6534489873065906362"},
-        }
-    }
-    return jxe_br_create_packet(jxe_br_create_proto(fields).hex(), _jxe_br_prefix(reg), key, iv)
-
-
-def jxe_br_create_proto(fields):
-    """Alias to create_proto for match.txt BR Ranked packets."""
-    return create_proto(fields)
-
-def jxe_br_create_packet(hex_data, prefix, key, iv):
-    """Alias to create_packet for match.txt BR Ranked packets."""
-    return create_packet(hex_data, prefix, key, iv)
-
-def _jxe_br_prefix(region="BD"):
-    reg = str(region).upper() if region else "BD"
-    if reg == "IND": return "0514"
-    if reg == "BD": return "0519"
-    return "0515"
-
-def jxe_br_join_match(account_id, group_id, key, iv, region="BD", game_version="1.132.21"):
-    """BR Ranked - join match packet."""
-    reg = str(region or "BD").upper()
-    fields = {1: 4, 2: {1: int(account_id), 3: int(account_id),
-        4: bytes.fromhex("0107090a0b120f19202729"), 8: 1,
-        9: {1: "08FBA33B0522052002041B0222220007000C00010004000547E265AE1080779546762514110104076fa2e8770e748c3f6a68ed75000000ff08080500cacfa16d",
-            2: 235, 3: {14: 80, 11: 86}, 4: "{Y\\R", 6: 13, 7: {2: 4},
-            8: str(game_version), 9: 2, 10: 1, 11: "0362625351"},
-        10: str(group_id), 11: {1: "IDC3", 2: 107, 3: reg},
-        13: "en", 16: "374f5219", 20: {1: 21}, 23: "a_6534489873065906362",
-        24: "https://dl-sg-production.freefiremobile.com/", 27: {1: 2, 2: 4}}}
-    return jxe_br_create_packet(jxe_br_create_proto(fields).hex(), _jxe_br_prefix(reg), key, iv)
-
-def jxe_br_start_match(account_id, key, iv, region="BD"):
-    """BR Ranked - start match packet."""
-    reg = str(region or "BD").upper()
-    fields = {1: 9, 2: {1: int(account_id), 7: {1: "IDC3", 2: 410, 3: reg}}}
-    return jxe_br_create_packet(jxe_br_create_proto(fields).hex(), _jxe_br_prefix(reg), key, iv)
-
-def jxe_br_get_team(account_id, key, iv):
-    """BR Ranked - refresh/get team state packet."""
-    return jxe_br_create_packet(jxe_br_create_proto({1: 72, 2: {1: int(account_id)}}).hex(), "0515", key, iv)
-
-# Backward-compatibility aliases
-KaWsAr_create_team = jxe_br_create_team
-KaWsAr_create_proto = jxe_br_create_proto
-KaWsAr_create_packet = jxe_br_create_packet
-_KaWsAr_br_prefix = _jxe_br_prefix
-KaWsAr_join_match = jxe_br_join_match
-KaWsAr_start_match = jxe_br_start_match
-KaWsAr_get_team = jxe_br_get_team
 
 # =========================== MAJORLOGIN / GETLOGIN ===========================
 
@@ -1865,27 +1768,25 @@ BR_HEX = (
 )
 
 async def start_game_battle_royale(region, client_version, writer, key, iv):
-    # Raw packet sinh tồn thường (từ main.py send_solo_match_packet)
-    raw_pkt = bytes.fromhex("030000041f08e8aa92be47100320052a92080880b0a88df4de82bc1d12153133342e3136382e3233342e3232373a31303031371a20333362343763643436653530326237336534616362353863396363626136333122fc0665794a68624763694f694a49557a49314e694973496e523563434936496b705856434a392e65794a4e5958526a614642795a584268636d564a626d5a76496a6f6951303970635774794e5568466145704a5657747352565178626d6c74535668705a324a556157646957476c6e596b465a51586c4453486b395258644c52456c355230314459545248523046334e465a746430704962566c4e517a463662564e426248464f6147644c6156685a4d455233614452704f556b775a30525653554e3363516b784d444e76537a6849566d64305930396e5347566e616b4e4357556c7965476c5853306c4a53554a426130704661576446513146725531464255556433515745775133644252554a3551555a574e6b466e62573168616d52424f45464451575a4a5130464b5355524264326b77526b74765245464e515552544c32644554324676525546515a30566e536b4e7463545245593264796432526e51566833614452704f556b34626b4a425a6b4647576b356e5230685153556442554739485155356e53484a5254476c4364305235516e644563554e494f457444567a563257444e4365567058576d786a61456c4b596d30355a6d4e49536d786162565a3552326473645749784f58646a62565a74576c684a61554e584e585a594d304a35576c646162474e706230706962546c6d5930684b62467074566e6c4e5a334231596a453562567058566e4e68567a567556326473645749784f58646a62565a74576c684b61554e584e585a594d304a35576c646162474e746230706962546c6d5930684b62467074566e6c6a5a327831596a453564324e74566d3161574574425156464c5355465252314e4255556c4a5156704a516b466e5a304e785a3274435146424c5555464252314e4255576c4c5455467754555a4c4e556c49546c564a515552555457705352453153516b30785456565762564e56566d394a516c5a4a5245564e4e555a685a305649516c4a575a30744a515670445130743453555a4451556c5265476c5655304a525a3052465357396e533046484e6b526e524646455a30687852476476655531455254564e56456c345457704a4e534973496d5634634349364d5463354e5445774e7a51784f58302e544e6b7367572d31784955324c704b626d4f6375494e735f6155755f2d6c754757767834416a4c646d696f28053001385540016801a80103a0028090a6ab80dc82bc1db2022d08cba9f0c80b121c42ca9fe1b48073e1b49be385a453c7abe1b49ce1b480e1b485ea94aa181520ec0752024244d202053332313430")
+    packet = bytes.fromhex("0314000001e0a8c1becfcdd1a311df1b23e218f8b6ae1df958f76dfeb6bfd0399d153d1f9687174c189de3900d11f3eb8fd92cd831c482b06adec14632935703a0423b76051274d67f1381e5794cc6256079d1514ad9f9fa864733257d8e5910e9ba2f048dbe5008ba23d7e4db609ceb46ab823a50a15d0692d44c73d1f6c8e9ee33462952f2685ef8b32faea409a9b61ea091f3a36a727773dbb8316c01dfa6512dbe5b3a3ce6c8310783386c9c70c8fe143f6bc39854fdd1fffd157e52ef006a9e1e944b252a0072154aa34a45b7a5f080d7043eaf0ec6dd884b62b906781cdecca9d49f50f521c4a57dcefc4e5c274f242dcad6489dae6795c2173803fb1d343f64d47699164508e95709a43f018efca4eab791ff4010aab17d1926f7d5e11983249879940d90d5f257ad66dc0e193716addb278510de0afa48825d24ec20724382d731a2f2258ace8a4e614bfb620dc90ee9c3a87e5deaed1d44efdb561e320bc9faab91aea632d060f4ffa268067ab588edd6342c086059accb30d036b3cf766858f54b434d446935912e0e9c21b7e22ace9f17852366bd2390988f82545239e54baafcfd7bcd75d8a69a327019f8b608d80a49cbb6a65b31eec3fcab74afee3da4a9d59e367edd3f32d8eb0b8b516bcfbc1e104bd8c8bda5b76f8e5190ec1898d004dc")
     try:
-        proto = thunderFF_pb2.StartMatch()
-        proto.ParseFromString(raw_pkt)
+        proto = FYTFF_pb2.StartMatch(); proto.ParseFromString(packet)
         if hasattr(proto.main, 'region_list') and len(proto.main.region_list) > 0:
             proto.main.region_list[0].region = region
-            if len(proto.main.region_list) > 1:
-                proto.main.region_list[1].region = region
+            if len(proto.main.region_list) > 1: proto.main.region_list[1].region = region
         if hasattr(proto.main, 'client_version'):
             proto.main.client_version.remote_version = client_version
-        pkt_bytes = proto.SerializeToString()
-    except Exception:
-        pkt_bytes = raw_pkt
-    reg = str(region or "BD").upper()
-    prefix = "0315" if reg == "BD" else ("0314" if reg == "IND" else "0315")
-    enc_hex = (await aes_encrypt(pkt_bytes, key, iv)).hex()
-    pkt_len = len(enc_hex) // 2
-    writer.write(bytes.fromhex(f"{prefix}{pkt_len:08x}{enc_hex}"))
-    await writer.drain()
-    print_info(f"[BR] search sent ({pkt_len}B) R={reg}")
+        packet = proto.SerializeToString()
+    except Exception: pass
+    enc = (await aes_encrypt(packet, key, iv)).hex()
+    plen = len(enc) // 2
+    hl = hex(plen)[2:]
+    hl = hl if len(hl) > 1 else "0" + hl
+    reg = str(region).upper() if region else "BD"
+    pfx = "031900" if reg in ("BD", "ID") else ("031400" if reg == "IND" else "031500")
+    final = pfx + "0" * (6 - len(hl)) + hl + enc
+    writer.write(bytes.fromhex(final)); await writer.drain()
+    print_info(f"[BR] search sent ({plen}B) R={reg}")
 
 # =========================== UDP HELPERS ===========================
 async def has_ssan_zig(n):
@@ -3715,11 +3616,8 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                     incomplete_since = None
 
                     oid = current_account_data.get('account_id', own_id_num) if current_account_data else own_id_num
-                    # Sync search region vào ts để các member biết
-                    async with ts["lock"]:
-                        ts["search_region"] = current_search_region
                     try:
-                        rdy = ready_for_game(int(oid), current_key, current_iv, region=current_search_region)
+                        rdy = ready_for_game(int(oid), current_key, current_iv, region=account_region)
                         if _writer_ref["w"] and not _writer_ref["w"].is_closing():
                             _writer_ref["w"].write(rdy); await _writer_ref["w"].drain()
                     except Exception as e:
@@ -3728,7 +3626,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                     # Re-check 4/4 right before sending start_match_team
                     if await _team_member_count(ts=ts) < TEAM_SIZE:
                         continue
-                    sm = start_match_team(int(oid), current_key, current_iv, region=current_search_region)
+                    sm = start_match_team(int(oid), current_key, current_iv, region=account_region)
                     if _writer_ref["w"] and not _writer_ref["w"].is_closing():
                         _writer_ref["w"].write(sm); await _writer_ref["w"].drain()
                         now_s = asyncio.get_running_loop().time()
@@ -3783,10 +3681,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                         continue
                     if _writer_ref["w"] and not _writer_ref["w"].is_closing():
                         try:
-                            # Dùng region từ leader (ts["search_region"]) để đồng bộ squad
-                            async with ts["lock"]:
-                                _use_region = ts.get("search_region") or account_region
-                            rdy = ready_for_game(int(my_id), current_key, current_iv, region=_use_region)
+                            rdy = ready_for_game(int(my_id), current_key, current_iv, region=account_region)
                             _writer_ref["w"].write(rdy); await _writer_ref["w"].drain()
                             if _search_started_at["t"] is None:
                                 _search_started_at["t"] = asyncio.get_running_loop().time()
@@ -3877,13 +3772,13 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                 last_watchdog_check = connection_start_time
                 _search_started_at["t"] = None
                 search_attempts = 0
-                if consecutive_search_fails > 0 or (reconnect_count_total > 0 and (reconnect_count_total % REGION_ROTATE_EVERY_N == 0)):
-                    # Rotate region khi search fail liên tiếp HOẶC theo chu kỳ reconnect (ưu tiên hơn account_region)
+                if account_region:
+                    current_search_region = str(account_region).upper()
+                elif consecutive_search_fails > 0 or (reconnect_count_total > 0 and (reconnect_count_total % REGION_ROTATE_EVERY_N == 0)):
+                    # Rotate region khi search fail liên tiếp HOẶC theo chu kỳ reconnect
                     region_index = (region_index + 1) % len(REGION_ROTATION_LIST)
                     current_search_region = REGION_ROTATION_LIST[region_index]
                     print_warning(f"[REGION ROTATE] {uid_str} -> {current_search_region} (fail={consecutive_search_fails})")
-                elif account_region:
-                    current_search_region = str(account_region).upper()
                 else:
                     current_search_region = REGION_ROTATION_LIST[region_index]
 
