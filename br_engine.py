@@ -1259,9 +1259,10 @@ OB55_MAP_RESOURCES = [
 def create_team(key, iv, region="BD", game_version="1.132.21", mode=1, match_mode=1):
     region = (str(region).upper() if region else "BD")
     cmd = _sq_prefix("05", region)
-    fields = {1: 1, 2: {2: bytes.fromhex("01"), 3: int(mode), 4: 3, 5: "en",
+    # Sinh tồn thường: bỏ mode/match_mode fields (f3, f13), giữ cấu trúc cơ bản
+    fields = {1: 1, 2: {2: bytes.fromhex("01"), 4: 3, 5: "en",
             8: {1: "IDC3", 2: 123, 3: region}, 9: 2,
-            10: bytes.fromhex("01090a0b1219202729"), 11: 1, 13: int(match_mode),
+            10: bytes.fromhex("01090a0b1219202729"), 11: 1,
             14: {1: "08FBA33B4BABE2790205390333330000009700050092005F72697EB2134DCBB2467625142201040e38e848dc0e748c3f6aa04d81000000ff1113090dcacfa16d",
                 2: 478, 3: "7e585d55", 4: "y[Z]", 6: 12, 7: "15686677735a7506101c",
                 8: str(game_version), 9: 3, 10: 1, 11: "03626253513637754174"},
@@ -1296,16 +1297,12 @@ def accept_team_invite(target_uid, group_id, key, iv, region="BD", game_version=
 def start_match_team(account_id, key, iv, region="BD", mode=1, match_mode=1):
     cmd = _sq_prefix("05", region)
     reg = str(region).upper() if region else "BD"
+    # Sinh tồn thường: chỉ giữ f1, f2.f1, f2.f7 — không có mode/match_mode
     fields = {
         1: 9,
         2: {
             1: int(account_id),
-            3: int(mode),
-            4: 3,
             7: {1: "IDC3", 2: 410, 3: reg},
-            8: int(match_mode),
-            13: int(match_mode),
-            14: int(match_mode)
         }
     }
     return create_packet(create_proto(fields).hex(), cmd, key, iv)
@@ -1868,25 +1865,27 @@ BR_HEX = (
 )
 
 async def start_game_battle_royale(region, client_version, writer, key, iv):
-    packet = bytes.fromhex("0314000001e0a8c1becfcdd1a311df1b23e218f8b6ae1df958f76dfeb6bfd0399d153d1f9687174c189de3900d11f3eb8fd92cd831c482b06adec14632935703a0423b76051274d67f1381e5794cc6256079d1514ad9f9fa864733257d8e5910e9ba2f048dbe5008ba23d7e4db609ceb46ab823a50a15d0692d44c73d1f6c8e9ee33462952f2685ef8b32faea409a9b61ea091f3a36a727773dbb8316c01dfa6512dbe5b3a3ce6c8310783386c9c70c8fe143f6bc39854fdd1fffd157e52ef006a9e1e944b252a0072154aa34a45b7a5f080d7043eaf0ec6dd884b62b906781cdecca9d49f50f521c4a57dcefc4e5c274f242dcad6489dae6795c2173803fb1d343f64d47699164508e95709a43f018efca4eab791ff4010aab17d1926f7d5e11983249879940d90d5f257ad66dc0e193716addb278510de0afa48825d24ec20724382d731a2f2258ace8a4e614bfb620dc90ee9c3a87e5deaed1d44efdb561e320bc9faab91aea632d060f4ffa268067ab588edd6342c086059accb30d036b3cf766858f54b434d446935912e0e9c21b7e22ace9f17852366bd2390988f82545239e54baafcfd7bcd75d8a69a327019f8b608d80a49cbb6a65b31eec3fcab74afee3da4a9d59e367edd3f32d8eb0b8b516bcfbc1e104bd8c8bda5b76f8e5190ec1898d004dc")
+    # Raw packet sinh tồn thường (từ main.py send_solo_match_packet)
+    raw_pkt = bytes.fromhex("030000041f08e8aa92be47100320052a92080880b0a88df4de82bc1d12153133342e3136382e3233342e3232373a31303031371a20333362343763643436653530326237336534616362353863396363626136333122fc0665794a68624763694f694a49557a49314e694973496e523563434936496b705856434a392e65794a4e5958526a614642795a584268636d564a626d5a76496a6f6951303970635774794e5568466145704a5657747352565178626d6c74535668705a324a556157646957476c6e596b465a51586c4453486b395258644c52456c355230314459545248523046334e465a746430704962566c4e517a463662564e426248464f6147644c6156685a4d455233614452704f556b775a30525653554e3363516b784d444e76537a6849566d64305930396e5347566e616b4e4357556c7965476c5853306c4a53554a426130704661576446513146725531464255556433515745775133644252554a3551555a574e6b466e62573168616d52424f45464451575a4a5130464b5355524264326b77526b74765245464e515552544c32644554324676525546515a30566e536b4e7463545245593264796432526e51566833614452704f556b34626b4a425a6b4647576b356e5230685153556442554739485155356e53484a5254476c4364305235516e644563554e494f457444567a563257444e4365567058576d786a61456c4b596d30355a6d4e49536d786162565a3552326473645749784f58646a62565a74576c684a61554e584e585a594d304a35576c646162474e706230706962546c6d5930684b62467074566e6c4e5a334231596a453562567058566e4e68567a567556326473645749784f58646a62565a74576c684b61554e584e585a594d304a35576c646162474e746230706962546c6d5930684b62467074566e6c6a5a327831596a453564324e74566d3161574574425156464c5355465252314e4255556c4a5156704a516b466e5a304e785a3274435146424c5555464252314e4255576c4c5455467754555a4c4e556c49546c564a515552555457705352453153516b30785456565762564e56566d394a516c5a4a5245564e4e555a685a305649516c4a575a30744a515670445130743453555a4451556c5265476c5655304a525a3052465357396e533046484e6b526e524646455a30687852476476655531455254564e56456c345457704a4e534973496d5634634349364d5463354e5445774e7a51784f58302e544e6b7367572d31784955324c704b626d4f6375494e735f6155755f2d6c754757767834416a4c646d696f28053001385540016801a80103a0028090a6ab80dc82bc1db2022d08cba9f0c80b121c42ca9fe1b48073e1b49be385a453c7abe1b49ce1b480e1b485ea94aa181520ec0752024244d202053332313430")
     try:
-        proto = FYTFF_pb2.StartMatch(); proto.ParseFromString(packet)
+        proto = thunderFF_pb2.StartMatch()
+        proto.ParseFromString(raw_pkt)
         if hasattr(proto.main, 'region_list') and len(proto.main.region_list) > 0:
             proto.main.region_list[0].region = region
-            if len(proto.main.region_list) > 1: proto.main.region_list[1].region = region
+            if len(proto.main.region_list) > 1:
+                proto.main.region_list[1].region = region
         if hasattr(proto.main, 'client_version'):
             proto.main.client_version.remote_version = client_version
-        packet = proto.SerializeToString()
-    except Exception: pass
-    enc = (await aes_encrypt(packet, key, iv)).hex()
-    plen = len(enc) // 2
-    hl = hex(plen)[2:]
-    hl = hl if len(hl) > 1 else "0" + hl
-    reg = str(region).upper() if region else "BD"
-    pfx = "031900" if reg in ("BD", "ID") else ("031400" if reg == "IND" else "031500")
-    final = pfx + "0" * (6 - len(hl)) + hl + enc
-    writer.write(bytes.fromhex(final)); await writer.drain()
-    print_info(f"[BR] search sent ({plen}B) R={reg}")
+        pkt_bytes = proto.SerializeToString()
+    except Exception:
+        pkt_bytes = raw_pkt
+    reg = str(region or "BD").upper()
+    prefix = "0315" if reg == "BD" else ("0314" if reg == "IND" else "0315")
+    enc_hex = (await aes_encrypt(pkt_bytes, key, iv)).hex()
+    pkt_len = len(enc_hex) // 2
+    writer.write(bytes.fromhex(f"{prefix}{pkt_len:08x}{enc_hex}"))
+    await writer.drain()
+    print_info(f"[BR] search sent ({pkt_len}B) R={reg}")
 
 # =========================== UDP HELPERS ===========================
 async def has_ssan_zig(n):
