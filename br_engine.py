@@ -1404,7 +1404,7 @@ def get_app_version(region: str = "ID") -> str:
 
 # ==================== BR RANKED PACKETS (match.txt / JXE) ====================
 # ==================== BR RANKED PACKET CONSTANTS ====================
-_BRR_14_1 = "088B823F5EADA61E020101000000000000130002001100014F7328B60F0000004676251400000000000000000000000000000000000000ff00000000cacfa16d"
+_BRR_14_1 = "08FBA33B4BABE2790205390333330000009700050092005F72697EB2134DCBB2467625142201040e38e848dc0e748c3f6aa04d81000000ff1113090dcacfa16d"
 _BRR_14_3 = (
     "7e585b531407064e5c060f5c545605510454060e0f565a0855000f5700035a530501545107070f061109074b7d5c47424e1e"
     "061e091f1409034b0651787401576e46627e7d644e407464567f730e770f637c047f7f051506447b5a645670557f4279637f"
@@ -1436,24 +1436,25 @@ def jxe_br_create_team(key, iv, game_version="1.132.21", region="BD"):
         1: 1,
         2: {
             2: bytes.fromhex("01"), 3: 1, 4: 3, 5: "en",
-            8: [{1: "IDC2", 3: reg}, {1: "IDC3", 3: reg}, {1: "IDC1", 3: reg}],
-            9: 2,
+            8: {1: "IDC3", 2: 123, 3: reg},
+            9: 1,
             10: bytes.fromhex("01090a0b1219202729"),
-            11: 1, 13: 1,
+            11: 2, 13: 1,
             14: {
                 1: _BRR_14_1,
-                2: 181,
+                2: 478,
                 3: bytes.fromhex(_BRR_14_3),
-                4: "vYY]", 6: 12,
+                4: "y[Z]", 6: 12,
                 7: bytes.fromhex(_BRR_14_7),
-                8: str(game_version or "1.132.21"), 9: 6, 10: 1,
+                8: str(game_version or "1.132.21"), 9: 3, 10: 1,
                 11: b"\x03" + _BRR_14_11.encode(),
             },
             19: 329, 21: bytes.fromhex("374f521955"),
-            24: OB55_MAP_RESOURCES,
+            24: {1: 21}, 27: {"a_6534489873065906362"},
         }
     }
     return jxe_br_create_packet(jxe_br_create_proto(fields).hex(), _jxe_br_prefix(reg), key, iv)
+
 
 def jxe_br_create_proto(fields):
     """Alias to create_proto for match.txt BR Ranked packets."""
