@@ -92,10 +92,10 @@ TEAMS_DIR = os.path.join(CURRENT_DIR, "teams")
 TOKEN_CACHE_TTL = 900              # 15 phút — force re-login sớm hơn tránh session stale
 
 START_MATCH_INTERVAL    = 1.0
-NEW_MATCH_DELAY         = 7.0     # Delay giữa các match — tránh matchmaking throttle
+NEW_MATCH_DELAY         = 4.0     # Delay giữa các match — tránh matchmaking throttle
 MAX_CONCURRENT_MATCHES  = 5      # 0 = unlimited continuous parallel matches (no limit)
 MAX_MATCH_DURATION      = 1500    # 25m max safety cap per UDP match
-MATCH_IDLE_TIMEOUT      = 120.0   # keep UDP alive until match completes & server awards EXP/Glory
+MATCH_IDLE_TIMEOUT      = 60.0   # keep UDP alive until match completes & server awards EXP/Glory
 EXP_REFRESH_INTERVAL    = 30.0
 EXP_REFRESH_AFTER_MATCH_DELAY = 4.0
 MAX_CONSECUTIVE_PARSE_FAILURES = 5
@@ -116,10 +116,10 @@ MAX_SEARCH_ATTEMPTS    = 12
 
 # Anti-throttle: sau N lần search fail liên tiếp, nghỉ THROTTLE_COOLDOWN giây rồi re-login
 THROTTLE_FAIL_THRESHOLD  = 4      # số lần search fail liên tiếp trước khi vào cooldown
-THROTTLE_COOLDOWN        = 35.0   # giây nghỉ khi bị throttle
+THROTTLE_COOLDOWN        = 20.0   # giây nghỉ khi bị throttle
 
 # Force re-login sau N match để làm mới session với server
-FORCE_RELOGIN_AFTER_MATCHES = 8   # cứ 8 match xong là force re-login lấy session mới
+FORCE_RELOGIN_AFTER_MATCHES = 20  # cứ 20 match xong là force re-login lấy session mới
 
 SAFE_PLAY_MODE        = True
 BYPASS_TIMING_JITTER  = True
