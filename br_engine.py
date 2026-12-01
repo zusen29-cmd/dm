@@ -92,24 +92,27 @@ TEAMS_DIR = os.path.join(CURRENT_DIR, "teams")
 TOKEN_CACHE_TTL = 1200
 
 START_MATCH_INTERVAL    = 1.0
-NEW_MATCH_DELAY         = 3.0     # offline delay before reconnect after match found (avoid server rate-limit)
-MAX_CONCURRENT_MATCHES  = 25      # giới hạn tối đa 25 match song song
+NEW_MATCH_DELAY         = 0.1     # LW FLOW style: 6s offline -> reload token -> next match
+MAX_CONCURRENT_MATCHES  = 0       # 0 = unlimited continuous parallel matches (no limit)
 MAX_MATCH_DURATION      = 1500    # 25m max safety cap per UDP match
 MATCH_IDLE_TIMEOUT      = 120.0   # keep UDP alive until match completes & server awards EXP/Glory
 EXP_REFRESH_INTERVAL    = 30.0
 EXP_REFRESH_AFTER_MATCH_DELAY = 4.0
 MAX_CONSECUTIVE_PARSE_FAILURES = 5
-NON_MATCH_RECONNECT_DELAY      = 2.0
+NON_MATCH_RECONNECT_DELAY      = 0.5
 
 #  Only Battle Royale
 BR_MODE_ID             = 1
 BR_MAP_ID              = 1
 
-MATCH_SEARCH_TIMEOUT   = 120.0
+ANTI_AFK_MIN_INTERVAL  = 1.8
+ANTI_AFK_MAX_INTERVAL  = 3.5
+
+MATCH_SEARCH_TIMEOUT   = 90.0
 MATCH_WATCHDOG_CHECK   = 15.0
 REGION_ROTATION_LIST   = ["ID", "SG", "TH", "MY", "VN", "PH"]
-REGION_ROTATE_EVERY_N  = 1
-MAX_SEARCH_ATTEMPTS    = 20
+REGION_ROTATE_EVERY_N  = 2
+MAX_SEARCH_ATTEMPTS    = 12
 
 SAFE_PLAY_MODE        = True
 BYPASS_TIMING_JITTER  = True
@@ -117,10 +120,20 @@ BYPASS_PACKET_JITTER  = True
 BYPASS_HELLO_DELAY    = True
 BYPASS_KA_JITTER      = True
 
-MOVEMENT_TICK_MS            = 100
-MOVEMENT_SPEED_MIN          = 0.96
-MOVEMENT_SPEED_MAX          = 1.02
+ENABLE_SPEED_MOVEMENT       = False   # fake movement band - anti-AFK fire chalu hai
+MOVEMENT_SPEED_MIN          = 1.0
+MOVEMENT_SPEED_MAX          = 1.4
+MOVEMENT_PATTERN            = "circle"
+MOVEMENT_TICK_MS            = 240
+MOVEMENT_RADIUS             = 180
 MOVEMENT_UPDATE_SPEED_EVERY = 4.0
+MOVEMENT_STATE_IDLE_CHANCE   = 0.10
+MOVEMENT_STATE_WALK_CHANCE   = 0.28
+MOVEMENT_STATE_RUN_CHANCE    = 0.32
+MOVEMENT_STATE_SPRINT_CHANCE = 0.10
+MOVEMENT_STATE_JUMP_CHANCE   = 0.08
+MOVEMENT_STATE_CROUCH_CHANCE = 0.06
+MOVEMENT_STATE_PRONE_CHANCE  = 0.06
 
 ENABLE_HTTP_PING = True
 PING_INTERVAL    = 20.0
@@ -2122,660 +2135,544 @@ async def build_match_startup_packets(token, udp_key, match_code, account_id, bl
     loading = await sv_frame(0x5A, match_code, 2, 448, 1, 1, tg, udp_key)
     return process.hex(), loading.hex()
 
-
-# ==================== UDP & MOVEMENT CONTROLLER ====================
-def _f32_bits(val: float) -> int:
-    return struct.unpack("<I", struct.pack("<f", float(val)))[0]
-
-
-async def build_movement_packet_2001(
-    key_bytes: bytes, msg_key: int, x: float, y: float, z: float,
-    tick: int, counter: int, room_code=None, angle: float = 0.0,
-    speed: float = 0.0, vel_y: float = 0.0, s1: int = 0, s2: int = 2, player_match_id: int = 1,
-) -> bytes:
-    _, nr = await layouts_from_mask(room_code) if room_code else ([0, 1, 4, 3, 2], [0, 1, 4, 3])
-    pid_val = int(player_match_id) & 0x7F if player_match_id else 1
-    body = bytearray(await uleb_encode((1 << 24) | pid_val))
-    body += await zigzag_encode_signed(int(round(x)))
-    body += await zigzag_encode_signed(int(round(y)))
-    body += await zigzag_encode_signed(int(round(z)))
-
-    ca, sa = math.cos(angle), math.sin(angle)
-    fx = max(-100, min(100, int(round(100.0 * ca))))
-    fy = -24 if s1 == 2 else 0
-    fz = max(-100, min(100, int(round(100.0 * sa))))
-    body += await zigzag_encode_signed(fx)
-    body += await zigzag_encode_signed(fy)
-    body += await zigzag_encode_signed(fz)
-
-    if s1 in (4, 2):
-        mx, mz = 0, 100
-    elif s1 == 1 and s2 == 11:
-        mx, mz = 0, 0
-    elif speed > 1.0:
-        mx, mz = fx, fz
+# =========================== MOVEMENT 2001 ===========================
+async def build_movement_packet_2001(key_bytes, msg_key, player_state, x, y, z,
+                                     tick, counter, move_state, account_uid,
+                                     room_code, phase="arena"):
+    if phase == "game":
+        TAIL = (b"\x00"*7 + b"\x93\xca\xd5\xf9\x0b" + b"\x8e\xfe\xfc\xf7\x0b"
+                + b"\xf4\xe0\xfe\xf7\x03" + b"\x00\x00")
     else:
-        mx, mz = 0, 0
-    body += await zigzag_encode_signed(mx)
-    body += await zigzag_encode_signed(mz)
+        TAIL = (b"\x00"*7 + b"\xbd\xb6\xe1\xf3\x03" + b"\x00"
+                + b"\xc4\xb6\xe1\xfb\x0b" + b"\x00\x00")
+    body = bytearray()
+    body += await uleb_encode(int(account_uid))
+    body += await uleb_encode(int(player_state))
+    body += await zigzag_encode_signed(int(x))
+    body += await zigzag_encode_signed(int(y))
+    body += await zigzag_encode_signed(int(z))
+    body += b"\x00"
+    body += await uleb_encode(int(move_state))
+    body += TAIL
+    body += await uleb_encode(int(tick))
+    body += b"\x00\x00\x00"
+    body += await uleb_encode(int(counter))
+    body = bytes(body)
+    k = key_bytes[0]; v80 = ((k << 8) | k) & 0xFFFF
+    h = bytearray()
+    h.append(msg_key & 0xFF); h.append(0x00); h.append(0x00 ^ k)
+    h += ((2001 ^ v80) & 0xFFFF).to_bytes(2, "little")
+    h += ((len(body) ^ v80) & 0xFFFF).to_bytes(2, "little")
+    h.append(0x00 ^ k)
+    h[1] = (await crc7_buff(0, bytes(h[2:]) + body)) & 0x7F
+    return bytes(h) + body
 
-    body += await zigzag_encode_signed(int(round((speed * ca) / 10.0)))
-    body += await zigzag_encode_signed(int(round(vel_y / 10.0)))
-    body += await zigzag_encode_signed(int(round((speed * sa) / 10.0)))
-
-    body += await uleb_encode(int(s1))
-    body += await uleb_encode(int(s2))
-
-    pitch = -0.25
-    cp, sp = math.cos(pitch), math.sin(pitch)
-    for comp in (ca * cp, sp, sa * cp):
-        body += await uleb_encode(_f32_bits(comp))
-
-    body += b"\x00\x00"
-    body += struct.pack("<I", int(tick))
-    body += await uleb_encode(int(counter) & 0xFFFFFFFF)
-    return await build_packet(msg_key, nr, 0, 2001, None, 0, bytes(body), key_bytes, encrypted=False)
-
-
-class MovementController:
-    _STATE_TRANSITIONS: dict = {
-        "sprint": {"sprint": 0.55, "run": 0.35, "walk": 0.10},
-        "run":    {"sprint": 0.40, "run":  0.35, "walk": 0.25},
-        "walk":   {"sprint": 0.20, "run":  0.35, "walk": 0.45},
-    }
-    _MOVE_TARGET_SPEEDS: dict = {"walk": 3400.0, "run": 4600.0, "sprint": 5600.0}
-    _MOVE_ACCEL_RATE: float = 18000.0
-
-    def __init__(
-        self, account_id, account_region, key, iv,
-        udp_sock=None, udp_server=None,
-        udp_key_bytes=None, match_code=None, slot_id=None,
-    ):
-        self.account_id = int(account_id) if str(account_id).isdigit() else 0
-        self.region = str(account_region).upper()
-        self.key = key
-        self.iv = iv
-        self.udp_sock = udp_sock
-        self.udp_server = udp_server
-        self.udp_key = udp_key_bytes
-        self.match_code = match_code
-        self.slot_id = max(1, min(4, int(slot_id))) if slot_id is not None else 1
-
-        self.player_match_id = None
-        self.phase = "island"
-        self.air_s1 = 4
-        self.air_s2 = 0
-        self.spawn_x, self.spawn_y, self.spawn_z = 5751, 1400160, 1650
-        self.ground_y = 1400160
-        self.x, self.y, self.z = float(self.spawn_x), float(self.spawn_y), float(self.spawn_z)
-        self.has_real_coords = False
-        self.has_real_ground_coords = False
-        self.plane_x = None
-        self.plane_y = None
-        self.plane_z = None
-
-        self.tick = 18
-        self.angle = ((self.slot_id - 1) * (math.pi / 2.0)) + random.uniform(-0.3, 0.3)
-        self.state = "sprint"
-        self.cur_speed = 0.0
-        self.vel_y = 0.0
-        self.pkt_s1 = 0
-        self.pkt_s2 = 2
-        self.speed_mul = random.uniform(MOVEMENT_SPEED_MIN, MOVEMENT_SPEED_MAX)
-        self._msg_keys = [0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6A, 0x6B, 0x6C]
-        self._key_idx = 0
-
-        self._stop_evt = asyncio.Event()
-        self._clock_stop = asyncio.Event()
-        self._task = None
-        self._clock_task = None
-        self._last_decision = 0.0
-        self._last_speed_change = 0.0
-        self._last_jump_t = 0.0
-        self._jump_start_t = 0.0
-        self._last_server_ack_t = 0.0
-        self._last_air_log_t = 0.0
-        self._plane_logged = False
-        self._start_time = 0.0
-        self._last_clock_echo_t = 0.0
-        self.last_srv_pos = None
-        self._pos_history = []
-        self._next_jump_interval = random.uniform(3.8, 6.2)
-        self._next_decision_interval = random.uniform(3.0, 5.5)
-        self._last_home_update_t = 0.0
-        self._stuck_count = 0
-        self._backoff_until = 0.0
-        self._backoff_angle = 0.0
-
-    async def _echo_clock_sync(self, raw_tick_bytes: bytes) -> None:
-        if not self.udp_sock or not self.udp_server or not self.udp_key:
-            return
+class MovementTracker:
+    PLAYER_STATE = {"idle":0, "walk":1, "run":2, "sprint":3, "jump":4, "crouch":5, "prone":6}
+    def __init__(self, pattern="circle", radius=180):
+        self.pattern = pattern; self.radius = int(radius)
+        self.tick = 0; self.counter = 0
+        self.angle = random.uniform(0, 6.2832)
+        self.speed_multiplier = 1.0; self.dir_flip = 1
+        self._next_speed_roll = time.time()
+        self.state = "walk"; self.state_start = time.time()
+        self.state_duration = random.uniform(2.0, 4.0)
+        self._roll_new_speed()
+    def _roll_new_speed(self):
         try:
-            loop = asyncio.get_running_loop()
-            _, nr = await layouts_from_mask(self.match_code)
-            mk = self._msg_keys[self._key_idx % len(self._msg_keys)]
-            pkt = await build_packet(mk, nr, 0, 2000, None, 0, raw_tick_bytes, self.udp_key, encrypted=False)
-            await loop.sock_sendto(self.udp_sock, pkt, self.udp_server)
-            self._last_clock_echo_t = time.time()
+            lo, hi = float(MOVEMENT_SPEED_MIN), float(MOVEMENT_SPEED_MAX)
+            if hi < lo: lo, hi = hi, lo
+            self.speed_multiplier = round(random.uniform(lo, hi), 2)
+        except Exception: self.speed_multiplier = 1.0
+        self._next_speed_roll = time.time() + MOVEMENT_UPDATE_SPEED_EVERY
+    def _pick_next_state(self):
+        r = random.random()
+        ci = MOVEMENT_STATE_IDLE_CHANCE
+        cw = ci + MOVEMENT_STATE_WALK_CHANCE
+        cr = cw + MOVEMENT_STATE_RUN_CHANCE
+        cs = cr + MOVEMENT_STATE_SPRINT_CHANCE
+        cj = cs + MOVEMENT_STATE_JUMP_CHANCE
+        cc = cj + MOVEMENT_STATE_CROUCH_CHANCE
+        if r < ci: return "idle", random.uniform(0.6, 1.6)
+        elif r < cw: return "walk", random.uniform(1.6, 3.0)
+        elif r < cr: return "run", random.uniform(2.0, 4.0)
+        elif r < cs: return "sprint", random.uniform(1.2, 2.5)
+        elif r < cj: return "jump", random.uniform(0.35, 0.65)
+        elif r < cc: return "crouch", random.uniform(1.2, 2.5)
+        else: return "prone", random.uniform(1.5, 3.5)
+    def _generate_movement(self):
+        p = (self.pattern or "circle").lower()
+        x = y = z = 0; ms = 0
+        if p == "circle":
+            self.angle += 0.35 * self.dir_flip
+            if self.angle > 6.2832: self.angle -= 6.2832
+            elif self.angle < 0: self.angle += 6.2832
+            x = int(self.radius * random.uniform(0.9, 1.1) * (1.0 if self.angle % 3.14 < 1.57 else -1.0))
+            y = int(self.radius * random.uniform(0.4, 0.6))
+            z = int(self.radius * random.uniform(0.9, 1.1) * (1.0 if self.angle % 6.28 < 3.14 else -1.0))
+            ms = 0x0F
+        else:
+            x = random.randint(-self.radius, self.radius)
+            y = random.randint(-40, 40)
+            z = random.randint(-self.radius, self.radius)
+            ms = random.choice([0x01, 0x02, 0x04, 0x08, 0x0F])
+        return x, y, z, ms
+    def next(self):
+        now = time.time()
+        if now >= self._next_speed_roll: self._roll_new_speed()
+        if now - self.state_start > self.state_duration:
+            old = self.state
+            self.state, self.state_duration = self._pick_next_state()
+            self.state_start = now
+            if old != self.state:
+                print_info(f"[MOVE] {old} -> {self.state} ({self.state_duration:.2f}s)")
+        self.tick = (self.tick + 1) & 0xFFFFFFFF
+        self.counter = (self.counter + 1) & 0xFFFFFFFF
+        ps = self.PLAYER_STATE.get(self.state, 1)
+        if self.state in ("idle", "crouch", "prone"): x = y = z = 0; move_state = 0
+        else: x, y, z, move_state = self._generate_movement()
+        return ps, x, y, z, move_state, self.tick, self.counter, self.speed_multiplier, self.state
+
+async def movement_worker(sock, ip, port, udp_key_bytes, match_code, account_id, stop_event, match_index):
+    loop = asyncio.get_event_loop(); addr = (ip, port)
+    tracker = MovementTracker(pattern=MOVEMENT_PATTERN, radius=MOVEMENT_RADIUS)
+    sent = 0
+    try:
+        await asyncio.sleep(bypass_jitter(3.0, 0.5))
+        while not stop_event.is_set():
+            try:
+                ps, x, y, z, ms, tick, cnt, sm, st = tracker.next()
+                pkt = await build_movement_packet_2001(udp_key_bytes, 0x6B, ps, x, y, z, tick, cnt, ms,
+                                                       account_id, match_code, phase="arena")
+                await loop.sock_sendto(sock, pkt, addr); sent += 1
+                if sent % 30 == 0: print_info(f"[MOVE] #{match_index} sent={sent} {st}({ps}) rate={sm}x")
+                base = MOVEMENT_TICK_MS / 1000.0
+                try: smx = max(0.7, min(float(sm), 1.6))
+                except Exception: smx = 1.0
+                wait = max(0.10, min(base / smx, 0.40))
+                wait = bypass_packet_jitter(wait, 0.20)
+                try: await asyncio.wait_for(stop_event.wait(), timeout=wait); break
+                except asyncio.TimeoutError: pass
+            except asyncio.CancelledError: break
+            except Exception: await asyncio.sleep(0.5)
+    except asyncio.CancelledError: pass
+    finally: print_info(f"[MOVE] #{match_index} stopped sent={sent}")
+
+async def send_anti_afk_fire(sock, addr, udp_key_bytes, match_code, account_id):
+    try:
+        _, nr = await layouts_from_mask(match_code)
+        try: pid = int(account_id)
+        except Exception: pid = 0
+        ts = int(time.time() * 1000) & 0xFFFFFFFF
+        wid = random.choice([101, 102, 103, 201, 202])
+        fire = struct.pack("<IIHB", pid & 0xFFFFFFFF, ts, wid, 1)
+        fp = await build_packet(0x68, nr, 0, 104, None, 0, fire, udp_key_bytes, encrypted=False)
+        loop = asyncio.get_event_loop()
+        await loop.sock_sendto(sock, fp, addr)
+        await asyncio.sleep(bypass_jitter(random.uniform(0.15, 0.30), 0.05))
+        stop = struct.pack("<IIHB", pid & 0xFFFFFFFF, ts + 200, wid, 0)
+        sp = await build_packet(0x68, nr, 0, 105, None, 0, stop, udp_key_bytes, encrypted=False)
+        await loop.sock_sendto(sock, sp, addr)
+        return True
+    except Exception: return False
+
+async def anti_afk_worker(sock, ip, port, udp_key_bytes, match_code, account_id, stop_event, match_index):
+    addr = (ip, port); fires = 0
+    try:
+        await asyncio.sleep(bypass_jitter(6.0, 0.8))
+        while not stop_event.is_set():
+            try:
+                if await send_anti_afk_fire(sock, addr, udp_key_bytes, match_code, account_id): fires += 1
+                w = random.uniform(ANTI_AFK_MIN_INTERVAL, ANTI_AFK_MAX_INTERVAL)
+                w = bypass_packet_jitter(w, 0.25)
+                try: await asyncio.wait_for(stop_event.wait(), timeout=w); break
+                except asyncio.TimeoutError: pass
+            except asyncio.CancelledError: break
+            except Exception: await asyncio.sleep(1.0)
+    except asyncio.CancelledError: pass
+    finally:
+        if DEBUG_TEAM_PACKETS and fires > 0: print_info(f"[AFK] #{match_index} Fires={fires}")
+
+
+# ==================== GLORY MOVEMENT SYSTEM (MoveState + auto_move_loop) ====================
+# ==================== MOVEMENT PRIMITIVES ====================
+def read_varint(data: bytes, offset: int) -> Tuple[int, int]:
+    r, s = 0, 0
+    while True:
+        if offset >= len(data):
+            raise IndexError("offset out of bounds")
+        b = data[offset]
+        offset += 1
+        r |= (b & 0x7F) << s
+        if not (b & 0x80):
+            break
+        s += 7
+    return r, offset
+
+MSG_PLAYER_STATE_SYNC = next(
+    (mid for mid, name in MESSAGE_ID_TO_NAME.items() if name == "UDP_PLAYER_STATE_SYNC"),
+    2001,
+)
+
+async def zigzag_encode(n):
+    z = ((n << 1) ^ (n >> 63)) & 0xFFFFFFFFFFFFFFFF
+    return await uleb_encode(z)
+
+def zigzag_decode(n):
+    return (n >> 1) ^ -(n & 1)
+
+def read_varints(buf):
+    out = []
+    off = 0
+    while off < len(buf):
+        v, off = read_varint(buf, off)
+        out.append(v)
+    return out
+
+def float_to_u32(f):
+    return struct.unpack("<I", struct.pack("<f", float(f) + 0.0))[0]
+
+# ==================== AUTO MOVE & PHASE 2000/2001 (REAL CAPTURE SYNC) ====================
+AUTO_MOVE_SPAWN_TIMEOUT = 15.0
+AUTO_MOVE_TICK_INTERVAL = 0.16
+AUTO_MOVE_DEFAULT_RTT = 45
+AUTO_MOVE_MSG_KEYS = [100, 101, 102, 103, 104, 105, 106, 107, 108, 109]
+AUTO_MOVE_RUN_SPEED = 450.0
+AUTO_MOVE_TURN_PER_TICK = 18.0
+AUTO_MOVE_RADIUS = 2500.0
+ENABLE_LEGACY_ANTI_AFK_FIRE = False  # real capture sends zero 104/105 fire; uses 2000+2001 sync instead
+
+class MoveState:
+    def __init__(self):
+        self.session_start = time.time()
+        self.slot = None
+        self.server_pos = None
+        self.server_physx_state = None
+        self.server_vel_y = 0
+        self.server_update_seq = 0
+        self.pending_ack = None
+        self.rtt_ms = None
+        self.ping_sent = {}
+        self.cmd_counts = collections.Counter()
+        self.undecoded = 0
+        self.last_2001_head = None
+        self.owner_uid = None
+
+    def diagnostics(self):
+        top = ", ".join(f"{c}x{n}" for c, n in self.cmd_counts.most_common(10)) or "none"
+        return (f"cmds[{top}] | undecoded {self.undecoded} | "
+                f"2001 seq {self.server_update_seq} | slot {self.slot}")
+
+    def on_server_frame(self, frame):
+        self.cmd_counts[frame["cmd"]] += 1
+        if frame.get("kind") == "RUDP" and frame.get("orderId") is not None:
+            oid = frame["orderId"]
+            if self.pending_ack is None or ((oid - self.pending_ack) & 0xFFFF) < 0x8000:
+                self.pending_ack = oid
+        if frame["cmd"] == MSG_PLAYER_STATE_SYNC:
+            self._on_own_state(frame["content"] or b"")
+        elif frame["cmd"] == 3:
+            c = frame["content"] or b""
+            if len(c) >= 4:
+                sent = self.ping_sent.pop(struct.unpack_from("<I", c, 0)[0], None)
+                if sent is not None:
+                    self.rtt_ms = int((time.time() - sent) * 1000)
+
+    def _on_own_state(self, content):
+        try:
+            v = read_varints(content)
         except Exception:
-            pass
-
-    def handle_server_frame(self, frame: dict) -> None:
-        cmd = frame.get("cmd")
-        content = frame.get("content")
-        if not content:
+            self.last_2001_head = f"unparseable {content[:12].hex()}"
             return
-        try:
-            def _dec_v(b: bytes, off: int):
-                res = s = 0
-                cur = off
-                while cur < len(b):
-                    bt = b[cur]
-                    res |= (bt & 0x7F) << s
-                    cur += 1
-                    s += 7
-                    if not (bt & 0x80):
-                        break
-                return res, cur
+        self.last_2001_head = v[:4]
+        if len(v) < 16 or v[0] != 0 or v[1] != 2:
+            return
+        self.slot = v[2]
+        self.server_pos = (zigzag_decode(v[3]), zigzag_decode(v[4]), zigzag_decode(v[5]))
+        self.server_vel_y = zigzag_decode(v[12])
+        self.server_physx_state = v[14]
+        self.server_update_seq += 1
 
-            def _dec_zz(n: int) -> int:
-                return (n >> 1) ^ -(n & 1)
+async def build_player_state_sync_2001(key_bytes, mask, msg_key, slot, pos, stick, move_input, vel,
+                                     physx_state, physx_pose, facing, net_tick, counter_ms,
+                                     ack_order=None):
+    body = bytearray()
+    body += await uleb_encode((5 << 24) | int(slot))
+    for value in (*pos, *stick, *move_input, *vel):
+        body += await zigzag_encode(int(round(value)))
+    body += await uleb_encode(int(physx_state))
+    body += await uleb_encode(int(physx_pose))
+    for f in facing:
+        body += await uleb_encode(float_to_u32(f))
+    body += b"\x00\x00"
+    body += await uleb_encode(int(net_tick))
+    body += b"\x00\x00\x00"
+    body += await uleb_encode(int(counter_ms))
+    body = bytes(body)
 
-            if cmd == 2000 and len(content) >= 1:
-                _, end_off = _dec_v(content, 0)
-                if end_off >= 1:
-                    asyncio.create_task(self._echo_clock_sync(bytes(content[:end_off])))
-                return
+    k = key_bytes[0]
+    v80 = ((k << 8) | k) & 0xFFFF
+    flags = 4 if ack_order is not None else 0
+    nr = (await layouts_from_mask(mask))[1]
+    hdr = bytearray([msg_key & 0xFF, 0])
+    hdr += await encode_header(nr, 0, MSG_PLAYER_STATE_SYNC, None, flags, len(body), k, v80)
+    if ack_order is not None:
+        a = ((int(ack_order) & 0xFFFF) ^ v80) & 0xFFFF
+        hdr += bytes([a & 0xFF, a >> 8, k])
+    packet = bytearray(hdr + body)
+    packet[1] = await crc7_buff(0, bytes(packet[2:])) & 0x7F
+    return bytes(packet)
 
-            if cmd == 2001 and len(content) >= 15 and content[:2] == b"\x00\x02" and 1 <= content[2] <= 64:
-                pid = content[2]
-                if self.player_match_id is None:
-                    self.player_match_id = pid
-                elif pid != self.player_match_id:
-                    return
-
-                cur = 3
-                vx, cur = _dec_v(content, cur)
-                vy, cur = _dec_v(content, cur)
-                vz, cur = _dec_v(content, cur)
-                zx, zy, zz = _dec_zz(vx), _dec_zz(vy), _dec_zz(vz)
-
-                s1 = s2 = 0
+async def phase_tick_2000_worker(sock, ip, port, key_bytes, mask, state, stop_event):
+    loop = asyncio.get_running_loop()
+    nr = (await layouts_from_mask(mask))[1]
+    tick_val = 60
+    prev_physx = None
+    try:
+        while not stop_event.is_set():
+            if state.slot is not None:
+                cur_px = state.server_physx_state
+                if prev_physx is not None and prev_physx != cur_px and cur_px in (3, 4):
+                    tick_val = 60
+                prev_physx = cur_px
+                tick_val += 60
+                body = await uleb_encode(tick_val)
+                ack_ord = None
+                if state.pending_ack is not None:
+                    ack_ord, state.pending_ack = state.pending_ack, None
+                flags = 4 if ack_ord is not None else 0
+                k = key_bytes[0]
+                v80 = ((k << 8) | k) & 0xFFFF
+                hdr = bytearray([random.choice(AUTO_MOVE_MSG_KEYS) & 0xFF, 0])
+                hdr += await encode_header(nr, 0, 2000, None, flags, len(body), k, v80)
+                if ack_ord is not None:
+                    a = ((int(ack_ord) & 0xFFFF) ^ v80) & 0xFFFF
+                    hdr += bytes([a & 0xFF, a >> 8, k])
+                pkt = bytearray(hdr + body)
+                pkt[1] = await crc7_buff(0, bytes(pkt[2:])) & 0x7F
                 try:
-                    for _ in range(8):
-                        _, cur = _dec_v(content, cur)
-                    s1, cur = _dec_v(content, cur)
-                    s2, cur = _dec_v(content, cur)
+                    await loop.sock_sendto(sock, bytes(pkt), (ip, port))
                 except Exception:
                     pass
-
-                now = time.time()
-                if zy >= 800000:
-                    self.phase = "island"
-                    self.ground_y = self.spawn_y = zy
-                    self.spawn_x, self.spawn_z = zx, zz
-                    self.x, self.y, self.z = float(zx), float(zy), float(zz)
-                    self.has_real_coords = True
-                    return
-
-                if s1 == 3:
-                    self.phase = "plane"
-                    self.has_real_coords = True
-                    self.plane_x, self.plane_y, self.plane_z = zx, zy, zz
-                    self.x, self.y, self.z = float(zx), float(zy), float(zz)
-                    return
-
-                if (s1 in (4, 2) or (s1 == 1 and s2 == 10)) and (zy >= 250000 or not self.has_real_ground_coords):
-                    self.has_real_coords = True
-                    if self.phase != "airborne":
-                        self.phase = "airborne"
-                        self.x, self.y, self.z = float(zx), float(zy), float(zz)
-                        self.angle = ((self.slot_id - 1) * (math.pi / 2.0)) + random.uniform(-0.35, 0.35)
-                    else:
-                        self.y = float(zy)
-                        if math.hypot(self.x - zx, self.z - zz) > 3000.0:
-                            self.x, self.z = float(zx), float(zz)
-                    self.air_s1 = s1 if s1 in (4, 2) else 2
-                    self.air_s2 = s2
-                    return
-
-                if zy < 250000:
-                    if not self.has_real_ground_coords:
-                        self.phase = "ground"
-                        self.spawn_x = zx
-                        self.spawn_y = self.ground_y = zy
-                        self.spawn_z = zz
-                        self.x, self.y, self.z = float(zx), float(zy), float(zz)
-                        self.has_real_coords = self.has_real_ground_coords = True
-                        self.last_srv_pos = (zx, zy, zz)
-                        self._pos_history.clear()
-                        self.angle = ((self.slot_id - 1) * (math.pi / 2.0)) + random.uniform(-0.3, 0.3)
-                        self.state = "sprint"
-                        return
-
-                    self.phase = "ground"
-                    self.last_srv_pos = (zx, zy, zz)
-                    is_jumping = self.state == "jump" and (now - self._jump_start_t) < 0.85
-                    if s1 == 0 and not is_jumping:
-                        self.ground_y = zy
-                        self.y = float(zy)
-
-                    dist_xz = math.hypot(self.x - zx, self.z - zz)
-                    if dist_xz > 6000.0:
-                        self.x, self.z = float(zx), float(zz)
-                        if not is_jumping:
-                            self.ground_y = zy
-                            self.y = float(zy)
-                        self.angle = (self.angle + random.uniform(1.8, 4.4)) % (2.0 * math.pi)
-                    elif dist_xz > 2000.0:
-                        self.x += (zx - self.x) * 0.15
-                        self.z += (zz - self.z) * 0.15
-
-                    self._pos_history.append((zx, zz))
-                    if len(self._pos_history) > 8:
-                        self._pos_history.pop(0)
-                    if len(self._pos_history) == 8 and self.cur_speed > 1000.0:
-                        xs = [p[0] for p in self._pos_history]
-                        zs = [p[1] for p in self._pos_history]
-                        spread = math.hypot(max(xs) - min(xs), max(zs) - min(zs))
-                        if spread < 800.0:
-                            self._stuck_count += 1
-                            self.x, self.z = float(zx), float(zz)
-                            self.ground_y = zy
-                            self.y = float(zy)
-                            self.state = "sprint"
-                            self.cur_speed = 0.0
-
-                            if self._stuck_count >= 2:
-                                back_angle = (self.angle + math.pi + random.uniform(-1.0, 1.0)) % (2.0 * math.pi)
-                                self._backoff_angle = back_angle
-                                backoff_dur = min(1.5 + self._stuck_count * 0.8, 5.0)
-                                self._backoff_until = now + backoff_dur
-                                self.angle = back_angle
-                                escape_dist = 3000.0 + self._stuck_count * 1000.0
-                                self.x += math.cos(back_angle) * escape_dist
-                                self.z += math.sin(back_angle) * escape_dist
-                                self._stuck_count = 0
-                            else:
-                                new_angle = (self.angle + random.uniform(2.0, 4.3)) % (2.0 * math.pi)
-                                self.angle = new_angle
-                                self.x += math.cos(new_angle) * 2000.0
-                                self.z += math.sin(new_angle) * 2000.0
-                            self._pos_history.clear()
-                        else:
-                            if spread > 2000.0:
-                                self._stuck_count = 0
-
-                    if (now - self._last_server_ack_t) >= 3.0:
-                        self._last_server_ack_t = now
-        except Exception:
-            pass
-
-    def _pick_state(self) -> str:
-        weights = self._STATE_TRANSITIONS.get(self.state, self._STATE_TRANSITIONS["sprint"])
-        states, probs = zip(*weights.items())
-        return random.choices(states, weights=probs, k=1)[0]
-
-    def _compute_jump(self, now: float, ground_y: float, end_vel_y: float = -3300.0):
-        j_prog = (now - self._jump_start_t) / 0.85
-        if 0.0 <= j_prog < 1.0:
-            y = float(ground_y) + (698.0 * 4.0 * j_prog * (1.0 - j_prog))
-            vel_y = 3285.0 * (1.0 - 2.0 * j_prog)
-            return y, vel_y, 5550.0, 1, 11
-        self.state = "sprint"
-        return float(ground_y), end_vel_y, 5600.0, 1, 0
-
-    def _step_position(self, dt: float) -> None:
-        now = time.time()
-        elapsed = (now - self._start_time) if self._start_time > 0 else 0.0
-
-        if elapsed > 45.0 and self.phase in ("init", "island", "plane") and not self.has_real_ground_coords:
-            if self.plane_x is not None and self.plane_z is not None:
-                off = (self.slot_id - 1) * 800
-                self.spawn_x = self.plane_x + off
-                self.spawn_z = self.plane_z + off
-                self.spawn_y = self.ground_y = 9229
-                self.x, self.y, self.z = float(self.spawn_x), float(self.spawn_y), float(self.spawn_z)
-                self.phase = "ground"
-                self.has_real_coords = self.has_real_ground_coords = True
-
-        if self.phase in ("init", "island"):
-            self.tick = 18
-            self.ground_y = self.spawn_y
-            if self.state == "jump":
-                self.y, self.vel_y, speed, self.pkt_s1, self.pkt_s2 = self._compute_jump(now, self.ground_y, end_vel_y=0.0)
-            else:
-                self.y = float(self.ground_y)
-                self.vel_y = 0.0
-                speed = 5600.0 * self.speed_mul
-                self.pkt_s1, self.pkt_s2 = 1, 11
-
-            self.cur_speed = speed
-            self.x += math.cos(self.angle) * speed * dt
-            self.z += math.sin(self.angle) * speed * dt
-            if ((self.x - self.spawn_x) ** 2 + (self.z - self.spawn_z) ** 2) > 35000.0 ** 2:
-                self.angle = math.atan2(self.spawn_z - self.z, self.spawn_x - self.x) + random.uniform(-0.35, 0.35)
-            return
-
-        if self.phase == "airborne":
-            if self.air_s1 == 1 and self.air_s2 == 10:
-                self.cur_speed, self.vel_y = 0.0, -12000.0
-                self.pkt_s1, self.pkt_s2, self.tick = 1, 10, 17
-                self.y += self.vel_y * dt
-            else:
-                self.cur_speed, self.vel_y = 6200.0, -11800.0
-                self.pkt_s1, self.pkt_s2, self.tick = self.air_s1, 0, 17
-                self.x += math.cos(self.angle) * self.cur_speed * dt
-                self.z += math.sin(self.angle) * self.cur_speed * dt
-                self.y += self.vel_y * dt
-            return
-
-        self.tick = 18
-        if self.state == "jump":
-            self.y, self.vel_y, speed, self.pkt_s1, self.pkt_s2 = self._compute_jump(now, self.ground_y)
-        else:
-            self.y = float(self.ground_y)
-            self.vel_y = 0.0
-            base = self._MOVE_TARGET_SPEEDS.get(self.state, 5600.0)
-            target = base * self.speed_mul
-            delta = target - self.cur_speed
-            self.cur_speed += math.copysign(min(abs(delta), self._MOVE_ACCEL_RATE * dt), delta)
-            speed = self.cur_speed
-            if self.state == "walk":
-                self.pkt_s1, self.pkt_s2 = 0, 1
-            elif self.state in ("run", "sprint"):
-                self.pkt_s1, self.pkt_s2 = 1, 11
-            else:
-                speed = 0.0
-                self.cur_speed = 0.0
-                self.pkt_s1, self.pkt_s2 = 0, 0
-
-        self.cur_speed = speed
-        if speed > 0.0:
-            if now < self._backoff_until:
-                move_angle = self._backoff_angle
-                back_speed = min(speed, 3400.0)
-                self.x += math.cos(move_angle) * back_speed * dt
-                self.z += math.sin(move_angle) * back_speed * dt
-            else:
-                self.x += math.cos(self.angle) * speed * dt
-                self.z += math.sin(self.angle) * speed * dt
-
-                if (now - self._last_home_update_t) >= 90.0:
-                    self.spawn_x = int(self.x)
-                    self.spawn_z = int(self.z)
-                    self._last_home_update_t = now
-
-                if ((self.x - self.spawn_x) ** 2 + (self.z - self.spawn_z) ** 2) > 120000.0 ** 2:
-                    self.angle = math.atan2(self.spawn_z - self.z, self.spawn_x - self.x) + random.uniform(-0.35, 0.35)
-
-    async def _send_udp(self) -> bool:
-        if not self.udp_sock or not self.udp_server or not self.udp_key or self.phase == "plane":
-            return self.phase == "plane"
-        try:
-            loop = asyncio.get_running_loop()
-            time_ms = int((time.time() - self._start_time) * 1000) & 0xFFFFFFFF
-            mk = self._msg_keys[self._key_idx % len(self._msg_keys)]
-            self._key_idx += 1
-            pkt = await build_movement_packet_2001(
-                self.udp_key, mk, self.x, self.y, self.z,
-                self.tick, time_ms, room_code=self.match_code,
-                angle=self.angle, speed=self.cur_speed, vel_y=self.vel_y,
-                s1=self.pkt_s1, s2=self.pkt_s2, player_match_id=self.player_match_id or 1,
-            )
-            await loop.sock_sendto(self.udp_sock, pkt, self.udp_server)
-            return True
-        except Exception:
-            return False
-
-    async def _clock_sync_loop(self) -> None:
-        if not self.udp_sock or not self.udp_server or not self.udp_key:
-            return
-        loop = asyncio.get_running_loop()
-        _, nr = await layouts_from_mask(self.match_code)
-        tick_val = 60
-        try:
-            await asyncio.sleep(2.5)
-            while not self._clock_stop.is_set():
-                try:
-                    if (time.time() - self._last_clock_echo_t) > 4.5:
-                        pkt = await build_packet(0x68, nr, 0, 2000, None, 0, await uleb_encode(tick_val), self.udp_key, encrypted=False)
-                        await loop.sock_sendto(self.udp_sock, pkt, self.udp_server)
-                        tick_val = (tick_val + 60) & 0xFFFFFFFF
-                    await asyncio.wait_for(self._clock_stop.wait(), timeout=2.0)
-                    break
-                except asyncio.TimeoutError:
-                    pass
-        except asyncio.CancelledError:
-            pass
-
-    async def _loop(self) -> None:
-        self._start_time = time.time()
-        if self.udp_sock and self.udp_server and self.udp_key:
             try:
-                loop = asyncio.get_running_loop()
-                ru, _ = await layouts_from_mask(self.match_code)
-                pkt = await build_packet(0x60, ru, 2, 899, 8, 1, b"", self.udp_key)
-                await loop.sock_sendto(self.udp_sock, pkt, self.udp_server)
-            except Exception:
-                pass
-
-        await asyncio.sleep(1.0)
-        interval = MOVEMENT_TICK_MS / 1000.0
-        last_t = time.time()
-        self._last_jump_t = self._last_decision = self._last_speed_change = last_t
-        sent = fail = 0
-
-        while not self._stop_evt.is_set():
-            now = time.time()
-            dt = now - last_t
-            last_t = now
-            if dt <= 0.0 or dt > 0.25:
-                dt = interval
-
-            if self.phase == "ground":
-                is_backing_off = now < self._backoff_until
-                if not is_backing_off:
-                    if self.state != "jump" and (now - self._last_jump_t) >= self._next_jump_interval:
-                        self._last_jump_t = self._jump_start_t = now
-                        self._next_jump_interval = random.uniform(3.8, 6.2)
-                        self.state = "jump"
-                    if self.state != "jump" and (now - self._last_decision) >= self._next_decision_interval:
-                        self.state = self._pick_state()
-                        self.angle = (self.angle + random.uniform(-0.9, 0.9)) % (2.0 * math.pi)
-                        self._last_decision = now
-                        self._next_decision_interval = random.uniform(3.0, 5.5)
-                else:
-                    self.state = "sprint"
-                if (now - self._last_speed_change) >= MOVEMENT_UPDATE_SPEED_EVERY:
-                    self.speed_mul = random.uniform(MOVEMENT_SPEED_MIN, MOVEMENT_SPEED_MAX)
-                    self._last_speed_change = now
-
-            if self.phase != "plane":
-                self._step_position(dt)
-                if await self._send_udp():
-                    sent += 1
-                    fail = 0
-                else:
-                    fail += 1
-
-            sleep_t = max(0.05, interval + random.gauss(0.0, 0.008))
-            try:
-                await asyncio.wait_for(self._stop_evt.wait(), timeout=sleep_t)
+                await asyncio.wait_for(stop_event.wait(), timeout=bypass_packet_jitter(1.85, 0.15))
+                return
             except asyncio.TimeoutError:
                 pass
+    except asyncio.CancelledError:
+        pass
 
-    def start(self) -> None:
-        if self._task and not self._task.done():
+async def auto_move_loop(sock, ip, port, key_bytes, mask, state, stop_event, label=""):
+    loop = asyncio.get_running_loop()
+
+    async def wait(seconds):
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=seconds)
+            return True
+        except asyncio.TimeoutError:
+            return False
+
+    next_report = time.time() + AUTO_MOVE_SPAWN_TIMEOUT
+    while state.slot is None or state.server_pos is None:
+        if time.time() > next_report and DEBUG_TEAM_PACKETS:
+            print_warning(f"[MOVE]{label} waiting own-state: {state.diagnostics()}")
+            next_report = time.time() + AUTO_MOVE_SPAWN_TIMEOUT
+        if await wait(0.15):
             return
-        self._stop_evt.clear()
-        self._clock_stop.clear()
-        self._task = asyncio.create_task(self._loop())
-        self._clock_task = asyncio.create_task(self._clock_sync_loop())
 
-    async def stop(self) -> None:
-        self._stop_evt.set()
-        self._clock_stop.set()
-        for t in (self._task, self._clock_task):
-            if t:
-                try:
-                    await asyncio.wait_for(t, timeout=3.0)
-                except (asyncio.TimeoutError, asyncio.CancelledError):
-                    t.cancel()
+    pos = list(state.server_pos)
+    seen_seq = state.server_update_seq
+    heading = random.uniform(-math.pi, math.pi)
+    anchor = list(pos)
+    target = None
+    target_set_at = 0.0
+    last_send = time.time()
 
+    while not stop_event.is_set():
+        now = time.time()
+        dt_ms = max(10.0, (now - last_send) * 1000.0)
+        last_send = now
+
+        if state.server_update_seq != seen_seq and state.server_pos:
+            seen_seq = state.server_update_seq
+            sx, sy, sz = state.server_pos
+            if (state.server_physx_state or 0) != 0 or math.hypot(sx - pos[0], sz - pos[2]) > 800.0 or abs(sy - pos[1]) > 300.0:
+                pos = [sx, sy, sz]
+                if (state.server_physx_state or 0) == 0:
+                    anchor = list(pos)
+
+        px_state = int(state.server_physx_state or 0)
+        ux, uz = math.sin(heading), math.cos(heading)
+        stick = (round(ux * 100), 0.0, round(uz * 100))
+
+        if px_state != 0:
+            # In plane / freefall / parachute: mirror server trajectory cleanly with slight natural drift
+            move_input = (-71, 71) if px_state in (2, 4) else (0, 0)
+            vel = (0, int(state.server_vel_y or 0), 0)
+            pose = 5 if px_state == 4 else 0
+            heading += random.uniform(-0.08, 0.08)
+        else:
+            if target is None or (now - target_set_at) > 8.0:
+                ang = random.uniform(-math.pi, math.pi)
+                dist = random.uniform(400.0, AUTO_MOVE_RADIUS)
+                target = (anchor[0] + math.sin(ang) * dist, pos[1], anchor[2] + math.cos(ang) * dist)
+                target_set_at = now
+            dx = target[0] - pos[0]
+            dz = target[2] - pos[2]
+            if math.hypot(dx, dz) < 120.0:
+                target = None
+                move_input = (0, 0)
+                vel = (0, 0, 0)
+                pose = 0
+            else:
+                want = math.atan2(dx, dz)
+                diff = (want - heading + math.pi) % (2 * math.pi) - math.pi
+                max_turn = math.radians(AUTO_MOVE_TURN_PER_TICK)
+                heading += max(-max_turn, min(max_turn, diff))
+                ux, uz = math.sin(heading), math.cos(heading)
+                stick = (ux * 100, 0.0, uz * 100)
+                move_input = (stick[0], stick[2])
+                speed = AUTO_MOVE_RUN_SPEED * random.uniform(0.85, 1.05)
+                step = speed * dt_ms / 100.0
+                vel = (ux * speed, 0, uz * speed)
+                pose = 2
+                pos[0] += ux * step
+                pos[2] += uz * step
+
+        facing = (math.sin(heading), 0.0, math.cos(heading))
+        rtt = state.rtt_ms if state.rtt_ms is not None else AUTO_MOVE_DEFAULT_RTT
+        ack = None
+        if state.pending_ack is not None:
+            ack, state.pending_ack = state.pending_ack, None
+        try:
+            pkt = await build_player_state_sync_2001(
+                key_bytes, mask, random.choice(AUTO_MOVE_MSG_KEYS), state.slot,
+                pos, stick, move_input, vel, px_state, pose, facing,
+                max(10, min(1000, rtt)),
+                int((now - state.session_start) * 1000),
+                ack_order=ack)
+            await loop.sock_sendto(sock, pkt, (ip, port))
+        except Exception as e:
+            if DEBUG_TEAM_PACKETS:
+                print_warning(f"[MOVE]{label} send err: {e}")
+
+        if await wait(bypass_packet_jitter(AUTO_MOVE_TICK_INTERVAL, 0.2)):
+            return
 
 # =========================== PLAY GAME ===========================
 async def play_game(server_ip_port, thunder, sharma, udp_key, match_code,
                     account_id, player_region, client_version, key, iv,
                     match_index, on_match_complete=None, bot_uid=None):
     t0 = time.time()
+    ping_task = anti_task = move_task = tick_task = None
     sock = None
-    ping_stop = asyncio.Event()
-    ping_task = None
-    movement_ctrl = None
+    ping_stop = asyncio.Event(); anti_stop = asyncio.Event(); move_stop = asyncio.Event()
     uid_str = str(account_id)
     stat_uid = str(bot_uid or account_id)
+    move_state = MoveState()
+    move_state.owner_uid = uid_str
     completed = False
     try:
         ip, port = server_ip_port.split(":"); port = int(port)
         rip = await resolve_host_cloudflare(ip)
-        loop = asyncio.get_running_loop()
+        loop = asyncio.get_event_loop()
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        try: sock.bind(("0.0.0.0", 0))
+        try: sock.bind(('0.0.0.0', 0))
         except Exception: pass
         optimize_udp_socket(sock); sock.setblocking(False)
         udp_key_bytes = bytes.fromhex(udp_key)
-
         await asyncio.sleep(bypass_hello_delay())
         hello_tag = f"{account_id}_{random.randint(1000, 9999)}"
         hello = await build_hello_packet(hello_tag, udp_key_bytes, match_code)
         await loop.sock_sendto(sock, bytes.fromhex(hello), (rip, port))
-
         ack_state = "waiting_for_hello_reply"
-        thunder_sent = False
-        thunder_sent_time = 0.0
-        last_thunder_retry = 0.0
-        join_match_received = False
-        local_closed = False
-        last_activity = time.time()
-        send_lock = asyncio.Lock()
-
-        # Assign squad slot (reuse existing BRR slot logic if available)
-        try:
-            match_key = f"{server_ip_port}_{match_code}"
-            slot = await _assign_squad_slot(uid_str, match_key,
-                is_external=_bot_is_external_invite.get(uid_str, False))
-        except Exception:
-            slot = 1
-
-        movement_ctrl = MovementController(
-            account_id=account_id,
-            account_region=player_region,
-            key=key,
-            iv=iv,
-            udp_sock=sock,
-            udp_server=(rip, port),
-            udp_key_bytes=udp_key_bytes,
-            match_code=match_code,
-            slot_id=slot,
-        )
-
+        thunder_sent = False; join_match_rcv = False; local_closed = False
+        send_lock = asyncio.Lock(); anti_started = False
         ping_task = asyncio.create_task(keepalive_ping(sock, rip, port, udp_key_bytes, match_code, ping_stop))
+        last_activity = time.time()
+        print_info(f"🚀 [MATCH #{match_index}] UDP Handshake -> {server_ip_port}")
 
-        async def _send_startup_burst() -> None:
-            ru, nr = await layouts_from_mask(match_code)
-            await loop.sock_sendto(sock, bytes.fromhex(thunder), (rip, port))
-            await asyncio.sleep(bypass_jitter(0.25, 0.05))
-            await loop.sock_sendto(sock, await build_packet(0x68, nr, 0, 2, None, 1, b"\x01\x00", udp_key_bytes), (rip, port))
-            await asyncio.sleep(bypass_jitter(0.35, 0.05))
-            await loop.sock_sendto(sock, bytes.fromhex(sharma), (rip, port))
-            await asyncio.sleep(bypass_jitter(0.25, 0.05))
-            await loop.sock_sendto(sock, await build_packet(0x60, ru, 2, 899, 2, 1, b"", udp_key_bytes), (rip, port))
-            await loop.sock_sendto(sock, await build_packet(0x60, ru, 2, 899, 8, 1, b"", udp_key_bytes), (rip, port))
+        async def start_workers():
+            nonlocal anti_task, move_task, tick_task, anti_started
+            if anti_started: return
+            anti_started = True
+            tick_task = asyncio.create_task(phase_tick_2000_worker(
+                sock, rip, port, udp_key_bytes, match_code, move_state, move_stop))
+            move_task = asyncio.create_task(auto_move_loop(
+                sock, rip, port, udp_key_bytes, match_code, move_state, move_stop, label=f" #{match_index}"))
+            if ENABLE_LEGACY_ANTI_AFK_FIRE:
+                anti_task = asyncio.create_task(anti_afk_worker(sock, rip, port, udp_key_bytes, match_code,
+                                                                account_id, anti_stop, match_index))
+                if DEBUG_TEAM_PACKETS: print_success(f"[AFK] Worker #{match_index}")
 
-        async def _trigger_startup() -> None:
-            nonlocal ack_state, thunder_sent, thunder_sent_time, last_thunder_retry
-            if thunder_sent:
-                return
+        async def send_startup():
+            nonlocal ack_state, thunder_sent
+            if thunder_sent: return
             async with send_lock:
-                if thunder_sent:
-                    return
+                if thunder_sent: return
                 try:
-                    await _send_startup_burst()
+                    await loop.sock_sendto(sock, bytes.fromhex(thunder), (rip, port))
                     thunder_sent = True
-                    thunder_sent_time = last_thunder_retry = time.time()
+                    await asyncio.sleep(bypass_jitter(0.1, 0.05))
+                    _, nr = await layouts_from_mask(match_code)
+                    ack = await build_packet(0x68, nr, 0, 2, None, 1, b"\x01\x00", udp_key_bytes)
+                    await loop.sock_sendto(sock, ack, (rip, port))
+                    await asyncio.sleep(bypass_jitter(0.2, 0.05))
+                    await loop.sock_sendto(sock, bytes.fromhex(sharma), (rip, port))
                     ack_state = "thunder_sharma_sent"
-                    movement_ctrl.start()
-                except Exception as e:
-                    pass
+                    print_success(f"[MATCH #{match_index}] Startup delivered")
+                    await start_workers()
+                except Exception as e: print_error(f"[MATCH #{match_index}] startup: {e}")
 
         while not local_closed:
             if time.time() - t0 > MAX_MATCH_DURATION: break
             if bot_state.is_paused(stat_uid): break
-
-            if ack_state == "thunder_sharma_sent":
-                if (time.time() - last_activity) > MATCH_IDLE_TIMEOUT:
-                    completed = movement_ctrl.has_real_coords
-                    break
-                if not movement_ctrl.has_real_coords:
-                    if (time.time() - t0) > 65.0:
-                        break
-                    if thunder_sent_time > 0 and (time.time() - last_thunder_retry) >= 8.0:
-                        last_thunder_retry = time.time()
-                        try:
-                            ru, _ = await layouts_from_mask(match_code)
-                            await loop.sock_sendto(sock, await build_packet(0x60, ru, 2, 899, 2, 1, b"", udp_key_bytes), (rip, port))
-                            await loop.sock_sendto(sock, await build_packet(0x60, ru, 2, 899, 8, 1, b"", udp_key_bytes), (rip, port))
-                        except Exception:
-                            pass
-
             try:
-                resp, saddr = await asyncio.wait_for(loop.sock_recvfrom(sock, 65535), timeout=2.0)
-                if not resp:
-                    continue
-                last_activity = time.time()
-                frame = await decode_packet(resp, udp_key_bytes, match_code)
-                if not frame:
-                    continue
-                movement_ctrl.handle_server_frame(frame)
-                ptype = await classify(frame)
-
-                if frame["cmd"] in (103, 107):
-                    try: await add_glory(1)
-                    except Exception: pass
-                    completed = True
-                    local_closed = True
-                    continue
-                if frame["cmd"] == 101:
-                    _, nr = await layouts_from_mask(match_code)
-                    await loop.sock_sendto(sock, await build_packet(0x68, nr, 0, 2, None, 1, b"\x01\x00", udp_key_bytes), saddr)
-                    continue
-
-                if ptype == "HELLO" and ack_state == "waiting_for_hello_reply":
-                    _, reply = await reply_for(frame, udp_key_bytes, match_code, ack_style="short")
-                    if reply: await loop.sock_sendto(sock, reply, saddr)
-                    ack_state = "ack_sent_waiting"
-                elif ptype == "ACK":
-                    if ack_state == "waiting_for_hello_reply":
-                        _, reply = await reply_for(frame, udp_key_bytes, match_code)
-                        if reply: await loop.sock_sendto(sock, reply, saddr)
-                        ack_state = "ready_to_send_thunder"
-                    elif ack_state == "ack_sent_waiting":
-                        ack_state = "ready_to_send_thunder"
-                    else:
-                        _, reply = await reply_for(frame, udp_key_bytes, match_code)
-                        if reply: await loop.sock_sendto(sock, reply, saddr)
-                elif ptype == "PING":
-                    _, reply = await reply_for(frame, udp_key_bytes, match_code)
-                    if reply: await loop.sock_sendto(sock, reply, saddr)
-                elif ptype == "JOIN_MATCH" and not join_match_received:
-                    _, reply = await reply_for(frame, udp_key_bytes, match_code)
-                    if reply: await loop.sock_sendto(sock, reply, saddr)
-                    join_match_received = True
-
+                resp, saddr = await asyncio.wait_for(loop.sock_recvfrom(sock, 65535), timeout=1.5)
+                if resp:
+                    last_activity = time.time()
+                    frame = await decode_packet(resp, udp_key_bytes, match_code)
+                    if frame:
+                        try:
+                            move_state.on_server_frame(frame)
+                        except Exception: pass
+                        pt = await classify(frame)
+                        if frame['cmd'] in [103, 107]:
+                            print_success(f"[MATCH #{match_index}] END cmd={frame['cmd']}")
+                            try: await add_glory(1)
+                            except Exception: pass
+                            completed = True; local_closed = True; continue
+                        if frame['cmd'] == 101:
+                            try:
+                                _, nr = await layouts_from_mask(match_code)
+                                a = await build_packet(0x68, nr, 0, 2, None, 1, b"\x01\x00", udp_key_bytes)
+                                await loop.sock_sendto(sock, a, saddr)
+                            except Exception: pass
+                            continue
+                        if pt in ["ACK", "PING", "HELLO", "JOIN_MATCH"]:
+                            if pt == "HELLO" and ack_state == "waiting_for_hello_reply":
+                                _, r = await reply_for(frame, udp_key_bytes, match_code, ack_style="short")
+                                if r: await loop.sock_sendto(sock, r, saddr)
+                                ack_state = "ack_sent_waiting"
+                            elif pt == "ACK":
+                                if ack_state == "waiting_for_hello_reply":
+                                    _, r = await reply_for(frame, udp_key_bytes, match_code)
+                                    if r: await loop.sock_sendto(sock, r, saddr)
+                                    ack_state = "ready_to_send_thunder"
+                                elif ack_state == "ack_sent_waiting":
+                                    ack_state = "ready_to_send_thunder"
+                                else:
+                                    _, r = await reply_for(frame, udp_key_bytes, match_code)
+                                    if r: await loop.sock_sendto(sock, r, saddr)
+                            elif pt == "PING":
+                                _, r = await reply_for(frame, udp_key_bytes, match_code)
+                                if r: await loop.sock_sendto(sock, r, saddr)
+                            elif pt == "JOIN_MATCH" and not join_match_rcv:
+                                _, r = await reply_for(frame, udp_key_bytes, match_code)
+                                if r: await loop.sock_sendto(sock, r, saddr); join_match_rcv = True
             except asyncio.TimeoutError:
-                if ack_state in ("ready_to_send_thunder", "ack_sent_waiting") and not thunder_sent:
-                    await _trigger_startup()
+                if ack_state == "ready_to_send_thunder" and not thunder_sent:
+                    await send_startup()
                 elif ack_state == "waiting_for_hello_reply":
                     if (time.time() - last_activity) > 5.0:
                         try:
@@ -2784,30 +2681,37 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code,
                         except Exception: pass
                         last_activity = time.time()
                     if (time.time() - t0) > 25.0:
-                        break
-                elif ack_state == "thunder_sharma_sent" and (time.time() - last_activity) > MATCH_IDLE_TIMEOUT:
-                    completed = movement_ctrl.has_real_coords
-                    break
-            except (BlockingIOError, OSError): await asyncio.sleep(0.5)
-            except Exception: await asyncio.sleep(0.5)
-
+                        print_warning(f"[MATCH #{match_index}] Handshake timeout"); break
+                elif ack_state == "thunder_sharma_sent":
+                    if (time.time() - last_activity) > MATCH_IDLE_TIMEOUT:
+                        print_success(f"[MATCH #{match_index}] Finished naturally (UDP idle)")
+                        try: await add_glory(1)
+                        except Exception: pass
+                        completed = True; break
+                continue
+            except BlockingIOError: await asyncio.sleep(0.05)
+            except OSError: await asyncio.sleep(0.5); continue
+            except Exception: await asyncio.sleep(0.5); continue
             if ack_state == "ready_to_send_thunder" and not thunder_sent:
-                await _trigger_startup()
-
+                await start_startup_safe(send_startup)
         return f"match #{match_index} finished"
     except Exception as e:
-        return f"match #{match_index} error"
+        print_error(f"[MATCH #{match_index}] {e}"); return f"match #{match_index} error"
     finally:
-        try: bot_state.update_status(stat_uid, "ONLINE", 0)
-        except Exception: pass
         if completed:
             try: bot_state.increment_match(stat_uid)
             except Exception: pass
             if on_match_complete:
                 try: asyncio.create_task(on_match_complete())
                 except Exception: pass
-        if movement_ctrl:
-            await movement_ctrl.stop()
+        anti_stop.set(); move_stop.set()
+        for t in (anti_task, move_task, tick_task):
+            if t:
+                try: await asyncio.wait_for(t, timeout=2.0)
+                except Exception:
+                    t.cancel()
+                    try: await t
+                    except Exception: pass
         ping_stop.set()
         if ping_task:
             ping_task.cancel()
@@ -2816,11 +2720,13 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code,
         if sock:
             try: sock.close()
             except Exception: pass
-        try:
-            rem = await _dec_match(stat_uid)
-            total = await _get_total_match_count()
-        except Exception:
-            rem = 0
+        rem = await _dec_match(stat_uid)
+        total = await _get_total_match_count()
+        _cap_txt = f"{rem}/{MAX_CONCURRENT_MATCHES}" if MAX_CONCURRENT_MATCHES > 0 else f"{rem} live"
+        if completed:
+            print_success(f"✅ [MATCH #{match_index}] Complete | UID: {stat_uid} | Active: {_cap_txt} · Next slot ready")
+        else:
+            print_success(f"🏁 [MATCH #{match_index}] Match Closed | Active: {_cap_txt} | Total Live: {total}")
         try: bot_state.update_status(stat_uid, "IN_MATCH" if rem > 0 else "ONLINE", rem)
         except Exception: pass
 
@@ -3202,8 +3108,6 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                     account_level=2, max_reconnects=10, group_id=None):
     ts = _get_team_state(group_id)
     reconnects = 0
-    consecutive_search_fails = 0
-    MAX_CONSECUTIVE_FAILS_BEFORE_RELOGIN = 3
     if not addrs or ":" not in str(addrs):
         addrs = "202.81.106.94:39699"
     ip, port = addrs.split(":")
@@ -3527,7 +3431,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                         current_account_data = fresh
                         current_key = fresh['aes_ak']; current_iv = fresh['iv_i']
                         current_token = await build_tcp_startup_packet(
-                            fresh['account_id'], fresh['token'], int(time.time()),
+                            fresh['account_id'], fresh['token'], fresh['server_time'],
                             current_key, current_iv,
                             region=fresh.get('region', account_region), typ='OnLine')
                         session_loaded_at = time.time()
@@ -3699,19 +3603,8 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                         if sd >= 45 and (not TEAM_MODE or ts.get("leader_uid") == uid_str):
                             print_info(f"⏳ [SEARCH] Still searching {int(sd)}s / {int(MATCH_SEARCH_TIMEOUT)}s...")
                         if sd >= MATCH_SEARCH_TIMEOUT or search_attempts >= MAX_SEARCH_ATTEMPTS:
-                            consecutive_search_fails += 1
-                            if consecutive_search_fails >= MAX_CONSECUTIVE_FAILS_BEFORE_RELOGIN:
-                                consecutive_search_fails = 0
-                                if current_account_data:
-                                    try:
-                                        lu = str(current_account_data.get('auth_uid') or current_account_data.get('uid') or "")
-                                        if lu: cache_invalidate(lu)
-                                        if current_account_data.get('auth_token'):
-                                            cache_invalidate(f"tok_{current_account_data['auth_token'][:20]}")
-                                    except Exception: pass
-                                print_warning(f"[RELOGIN] {uid_str} -> {MAX_CONSECUTIVE_FAILS_BEFORE_RELOGIN} search fails -> force re-login")
                             await _trigger_squad_restart(ts, f"No match in {int(MATCH_SEARCH_TIMEOUT)}s -> restarting search")
-                            raise ConnectionError("Search timeout - restart")
+                            raise ConnectionError("Search timeout 90s - restart")
 
                     try:
                         data = await _read_next_frame()
@@ -3748,7 +3641,6 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
 
                     if hex_data.startswith("0300") and pl >= 150:
                         print_success(f"🎯 [MATCH FOUND] {uid_str} ({current_search_region}) -> connecting UDP...")
-                        consecutive_search_fails = 0
                         async with ts["lock"]:
                             ts["searching"] = False
                             ts["search_started_at"] = None
@@ -3880,8 +3772,6 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                 if gateway_ping_task: gateway_ping_task.cancel()
                 err_s = str(e)
                 is_clean_restart = ("restart" in err_s.lower() or "search timeout" in err_s.lower())
-                is_server_reset = (isinstance(e, ConnectionResetError) or "104" in err_s or
-                                   "reset by peer" in err_s.lower() or "econnreset" in err_s.lower())
                 if not is_clean_restart:
                     print_warning(f"🔌 [RECONNECT] {uid_str}: {err_s}")
                 play_matches[:] = [m for m in play_matches if not m.done()]
@@ -3901,12 +3791,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                     reconnects = 0
                     await asyncio.sleep(3)
                     continue
-                if is_server_reset:
-                    # Server actively reset the connection — back off exponentially to avoid rate-limit/ban
-                    backoff = min(2.0 ** min(reconnects, 6), 30.0) + random.uniform(0.5, 2.0)
-                    await asyncio.sleep(backoff)
-                else:
-                    await asyncio.sleep(bypass_human_reconnect_delay(reconnects))
+                await asyncio.sleep(bypass_human_reconnect_delay(reconnects))
             finally:
                 _team_active["flag"] = False
                 for tk in (team_coord_task, member_trigger_task):
@@ -3934,8 +3819,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
         raise
 
 # =========================== INFORMATIONAL ===========================
-async def informational(addrs, starter_packet, key, iv, region="ID", max_reconnects=3,
-                        account_id=None, token=None):
+async def informational(addrs, starter_packet, key, iv, region="ID", max_reconnects=3):
     reconnects = 0
     if not addrs or ":" not in str(addrs):
         return
@@ -3946,29 +3830,11 @@ async def informational(addrs, starter_packet, key, iv, region="ID", max_reconne
     while True:
         writer = None; ping_task = None
         try:
-            # Always rebuild packet with fresh timestamp + fresh credentials from cache on every (re)connect
-            current_packet = starter_packet
-            if account_id:
-                try:
-                    # Try to get the freshest credentials from cache
-                    fresh = cache_get(str(account_id))
-                    if not fresh:
-                        fresh = None
-                    _tok = (fresh or {}).get('token') or token
-                    _key = (fresh or {}).get('aes_ak') or key
-                    _iv  = (fresh or {}).get('iv_i')  or iv
-                    _reg = (fresh or {}).get('region') or region
-                    if _tok and _key and _iv:
-                        current_packet = await build_tcp_startup_packet(
-                            account_id, _tok, int(time.time()), _key, _iv,
-                            region=_reg, typ='ChaT')
-                except Exception:
-                    current_packet = starter_packet
             rip = await resolve_host_cloudflare(ip)
             reader, writer = await asyncio.open_connection(rip, int(port))
             rs = writer.get_extra_info('socket')
             if rs: optimize_tcp_socket(rs)
-            writer.write(bytes.fromhex(current_packet)); await writer.drain()
+            writer.write(bytes.fromhex(starter_packet)); await writer.drain()
             reconnects = 0
             try:
                 ka = await send_keep_alive(region)
@@ -4203,10 +4069,10 @@ async def run_account_worker(ad, label, group_id=None):
     try:
         reg = ad.get('region', 'ID')
         tcp_online = await build_tcp_startup_packet(
-            ad['account_id'], ad['token'], int(time.time()),
+            ad['account_id'], ad['token'], ad['server_time'],
             ad['aes_ak'], ad['iv_i'], region=reg, typ='OnLine')
         tcp_chat = await build_tcp_startup_packet(
-            ad['account_id'], ad['token'], int(time.time()),
+            ad['account_id'], ad['token'], ad['server_time'],
             ad['aes_ak'], ad['iv_i'], region=reg, typ='ChaT')
 
         if AUTO_JOIN_CLAN and CLAN_ID:
@@ -4266,9 +4132,7 @@ async def run_account_worker(ad, label, group_id=None):
         if ad.get('informational_addrs') and ad['informational_addrs'] != ad.get('functional_addrs'):
             try:
                 info_task = asyncio.create_task(informational(ad['informational_addrs'], tcp_chat,
-                                                              ad['aes_ak'], ad['iv_i'], region=reg,
-                                                              account_id=ad['account_id'],
-                                                              token=ad['token']))
+                                                              ad['aes_ak'], ad['iv_i'], region=reg))
             except Exception:
                 info_task = None
         if ENABLE_HTTP_PING:
