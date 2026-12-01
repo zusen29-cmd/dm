@@ -92,14 +92,14 @@ TEAMS_DIR = os.path.join(CURRENT_DIR, "teams")
 TOKEN_CACHE_TTL = 1200
 
 START_MATCH_INTERVAL    = 1.0
-NEW_MATCH_DELAY         = 0.1     # LW FLOW style: 6s offline -> reload token -> next match
+NEW_MATCH_DELAY         = 3.0     # offline delay before reconnect after match found (avoid server rate-limit)
 MAX_CONCURRENT_MATCHES  = 25      # giới hạn tối đa 25 match song song
 MAX_MATCH_DURATION      = 1500    # 25m max safety cap per UDP match
 MATCH_IDLE_TIMEOUT      = 120.0   # keep UDP alive until match completes & server awards EXP/Glory
 EXP_REFRESH_INTERVAL    = 30.0
 EXP_REFRESH_AFTER_MATCH_DELAY = 4.0
 MAX_CONSECUTIVE_PARSE_FAILURES = 5
-NON_MATCH_RECONNECT_DELAY      = 0.5
+NON_MATCH_RECONNECT_DELAY      = 2.0
 
 #  Only Battle Royale
 BR_MODE_ID             = 1
@@ -3880,6 +3880,8 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                 if gateway_ping_task: gateway_ping_task.cancel()
                 err_s = str(e)
                 is_clean_restart = ("restart" in err_s.lower() or "search timeout" in err_s.lower())
+                is_server_reset = (isinstance(e, ConnectionResetError) or "104" in err_s or
+                                   "reset by peer" in err_s.lower() or "econnreset" in err_s.lower())
                 if not is_clean_restart:
                     print_warning(f"🔌 [RECONNECT] {uid_str}: {err_s}")
                 play_matches[:] = [m for m in play_matches if not m.done()]
@@ -3899,7 +3901,12 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                     reconnects = 0
                     await asyncio.sleep(3)
                     continue
-                await asyncio.sleep(bypass_human_reconnect_delay(reconnects))
+                if is_server_reset:
+                    # Server actively reset the connection — back off exponentially to avoid rate-limit/ban
+                    backoff = min(2.0 ** min(reconnects, 6), 30.0) + random.uniform(0.5, 2.0)
+                    await asyncio.sleep(backoff)
+                else:
+                    await asyncio.sleep(bypass_human_reconnect_delay(reconnects))
             finally:
                 _team_active["flag"] = False
                 for tk in (team_coord_task, member_trigger_task):
@@ -3939,15 +3946,24 @@ async def informational(addrs, starter_packet, key, iv, region="ID", max_reconne
     while True:
         writer = None; ping_task = None
         try:
-            # Rebuild packet with fresh timestamp on every (re)connect to avoid stale timestamp rejection
-            if account_id and token:
+            # Always rebuild packet with fresh timestamp + fresh credentials from cache on every (re)connect
+            current_packet = starter_packet
+            if account_id:
                 try:
-                    current_packet = await build_tcp_startup_packet(
-                        account_id, token, int(time.time()), key, iv, region=region, typ='ChaT')
+                    # Try to get the freshest credentials from cache
+                    fresh = cache_get(str(account_id))
+                    if not fresh:
+                        fresh = None
+                    _tok = (fresh or {}).get('token') or token
+                    _key = (fresh or {}).get('aes_ak') or key
+                    _iv  = (fresh or {}).get('iv_i')  or iv
+                    _reg = (fresh or {}).get('region') or region
+                    if _tok and _key and _iv:
+                        current_packet = await build_tcp_startup_packet(
+                            account_id, _tok, int(time.time()), _key, _iv,
+                            region=_reg, typ='ChaT')
                 except Exception:
                     current_packet = starter_packet
-            else:
-                current_packet = starter_packet
             rip = await resolve_host_cloudflare(ip)
             reader, writer = await asyncio.open_connection(rip, int(port))
             rs = writer.get_extra_info('socket')
