@@ -876,6 +876,12 @@ def cache_get(uid):
     e = cache.get(str(uid))
     if e and not e.get("token"):
         e = None
+    # Kiểm tra TTL — nếu cache quá hạn thì xóa để buộc re-login lấy server_time mới
+    if e and isinstance(e.get("cached_at"), (int, float)):
+        if (time.time() - float(e["cached_at"])) > TOKEN_CACHE_TTL:
+            del cache[str(uid)]
+            _save_token_cache(cache)
+            e = None
     if not e:
         # Fallback to accounts.json
         if os.path.exists(ACCOUNTS_FILE):
@@ -995,21 +1001,6 @@ def cache_invalidate(uid):
     cache = _load_token_cache()
     if str(uid) in cache:
         del cache[str(uid)]; _save_token_cache(cache)
-
-def cache_refresh_server_time(uid):
-    """Cập nhật server_time trong cache về time.time() hiện tại.
-    Gọi sau mỗi match kết thúc để token cache không bị stale server_time."""
-    try:
-        cache = _load_token_cache()
-        now = int(time.time())
-        changed = False
-        for key in [str(uid)]:
-            if key in cache and isinstance(cache[key], dict):
-                cache[key]['server_time'] = now
-                changed = True
-        if changed:
-            _save_token_cache(cache)
-    except Exception: pass
 
 def _update_cache_profile(data, level, exp):
     try:
@@ -1534,11 +1525,11 @@ def _build_br_login_fields(access_token: str, open_id: str, platform: Any,
         "8":  "Android OS 16 / API-36 (BP2A.250605.031.A3/OS3.0.303.0.WOQMIXM)",
         "9":  "Handheld",
         "10": "Viettel",
-        "11": "CarrierDataNetwork",
+        "11": "WIFI",
         "12": 2400,
         "13": 1080,
         "14": "450",
-        "15": "ARMv7 VFPv3 NEON | 2000 | 8",
+        "15": "ARM64 FP ASIMD AES | 2302 | 3",
         "16": 7485,
         "17": "PowerVR B-Series BXM-8-256",
         "18": "OpenGL ES 3.2 build 25.1@6715691",
@@ -1553,14 +1544,14 @@ def _build_br_login_fields(access_token: str, open_id: str, platform: Any,
         "29": str(access_token),
         "30": 1,
         "41": "Viettel",
-        "42": "4G",
+        "42": "WIFI",
         "57": "7428b253defc164018c604a1ebbfebdf",
         "60": 233141,
-        "61": 168066,
+        "61": 166982,
         "62": 902,
-        "64": 168591,
+        "64": 167506,
         "65": 233141,
-        "66": 168591,
+        "66": 167506,
         "67": 233141,
         "73": 3,
         "74": "/data/app/~~Gr7Gcstlzr4gpxcQiCVaGQ==/com.dts.freefireth-zaDIEjVLhmrCfJQ7_4wKHg==/lib/arm64",
@@ -1576,20 +1567,20 @@ def _build_br_login_fields(access_token: str, open_id: str, platform: Any,
         "88": int(platform),
         "90": "Ho Chi Minh City",
         "91": "SG",
-        "92": 15588,
+        "92": 17472,
         "93": "android",
-        "94": "KqsHT/5llU76YbYccaIccUI6gZlT5xoUmristLEbjLhacaPFM0smggWKoZI1SFxqEaIe0DIWAS5Ug58nEp5gYL8j+7dJ3YCL5Q6QcW5t57DI2a3b",
+        "94": "KqsHT2lE6hZ0VMVdRiYleu6nGVNsTQDT8fFYgS9W+qNud70Fdn6GonrpJNbPw8MNZj4QFxC5pPwd+6ftr8dtfkygh7c5VyIVlaLhWEvJsMqGqIiq",
         "95": 111207,
         "96": '{"cur_rate":[60,90,120],"support_etc2":false}',
         "97": 1,
         "99": "4",
         "100": "4",
-        "102": "",
+        "102": "16044d400708090666",
         "103": 1,
-        "104": 83845,
+        "104": 44975,
         "105": 1,
-        "106": "https://dl.ak.freefiremobile.com/live/ABHotUpdates/|https://core-ak.freefiremobile.com/live/ABHotUpdates/|ac2c27398b1d5d95a4b6b6e04fa94066",
-        "107": "1.738b29e2ac8351b8",
+        "106": "https://dl.gmc.freefiremobile.com/live/ABHotUpdates/|https://core-gmc.freefiremobile.com/live/ABHotUpdates/|ac2c27398b1d5d95a4b6b6e04fa94066",
+        "107": "1.eaed02dd9f66cfa5",
     }
 
 
@@ -1833,9 +1824,7 @@ async def build_tcp_startup_packet(account_id, token, server_time, key, iv, regi
         iv = AES_IV
 
     uid_hex = f"{int(account_id):016x}"
-    # Luôn dùng time.time() thay vì server_time từ cache để tránh timestamp quá cũ
-    # sau nhiều trận (server_time cache đã lệch khiến server từ chối kết nối)
-    ts_hex = f"{int(time.time()):08x}"
+    ts_hex = f"{int(server_time):08x}"
     enc = (await aes_encrypt(token.encode(), key, iv)).hex()
     enc_len = f"{len(enc)//2:08x}"
     reg = str(region).upper() if region else "BD"
@@ -1885,7 +1874,7 @@ BR_HEX = (
 )
 
 async def start_game_battle_royale(region, client_version, writer, key, iv):
-    packet = bytes.fromhex("0314000001e0a8c1becfcdd1a311df1b23e218f8b6ae1df958f76dfeb6bfd0399d153d1f9687174c189de3900d11f3eb8fd92cd831c482b06adec14632935703a0423b76051274d67f1381e5794cc6256079d1514ad9f9fa864733257d8e5910e9ba2f048dbe5008ba23d7e4db609ceb46ab823a50a15d0692d44c73d1f6c8e9ee33462952f2685ef8b32faea409a9b61ea091f3a36a727773dbb8316c01dfa6512dbe5b3a3ce6c8310783386c9c70c8fe143f6bc39854fdd1fffd157e52ef006a9e1e944b252a0072154aa34a45b7a5f080d7043eaf0ec6dd884b62b906781cdecca9d49f50f521c4a57dcefc4e5c274f242dcad6489dae6795c2173803fb1d343f64d47699164508e95709a43f018efca4eab791ff4010aab17d1926f7d5e11983249879940d90d5f257ad66dc0e193716addb278510de0afa48825d24ec20724382d731a2f2258ace8a4e614bfb620dc90ee9c3a87e5deaed1d44efdb561e320bc9faab91aea632d060f4ffa268067ab588edd6342c086059accb30d036b3cf766858f54b434d446935912e0e9c21b7e22ace9f17852366bd2390988f82545239e54baafcfd7bcd75d8a69a327019f8b608d80a49cbb6a65b31eec3fcab74afee3da4a9d59e367edd3f32d8eb0b8b516bcfbc1e104bd8c8bda5b76f8e5190ec1898d004dc")
+    packet = bytes.fromhex(BR_HEX)
     try:
         proto = FYTFF_pb2.StartMatch(); proto.ParseFromString(packet)
         if hasattr(proto.main, 'region_list') and len(proto.main.region_list) > 0:
@@ -3536,8 +3525,6 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
 
     async def trigger_post_match_refresh():
         try:
-            # Ngay lập tức refresh server_time trong cache để lần reconnect sau không bị stale
-            cache_refresh_server_time(uid_str)
             for wait_s in (3.0, 7.0, 12.0):
                 await asyncio.sleep(wait_s)
                 cd = bot_state.account_credentials.get(uid_str)
